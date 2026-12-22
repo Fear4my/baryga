@@ -1,0 +1,168 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// Настройки и кошельки лежат в папке пользователя, а не рядом с программой,
+// поэтому саму программу можно спокойно отдать другу: ключей в ней нет.
+
+type Fav struct {
+	ID    string `json:"id"`
+	Q     int    `json:"q"`     // нужное качество артефакта, -1 любое
+	Below int64  `json:"below"` // сообщить, если дешевле, за штуку
+}
+
+type Purchase struct {
+	N        int64   `json:"n"`
+	ID       string  `json:"id"`
+	Q        int     `json:"q"`
+	P        int     `json:"p"`
+	Bonus    string  `json:"bonus"`
+	Amount   int     `json:"amount"`
+	Buy      int64   `json:"buy"`
+	Target   int64   `json:"target"` // за сколько советовали выставить, за весь лот
+	Bought   int64   `json:"bought"`
+	Sold     int64   `json:"sold"`
+	SoldAt   int64   `json:"soldAt"`
+	Net      int64   `json:"net"` // сколько пришло после комиссии
+	Fee      float64 `json:"fee"`
+	DealKey  string  `json:"dealKey"`
+	FromCash bool    `json:"fromCash"`
+}
+
+type Point struct {
+	T int64 `json:"t"`
+	V int64 `json:"v"`
+}
+
+type Wallet struct {
+	Known     bool       `json:"known"`
+	Balance   int64      `json:"balance"`
+	Purchases []Purchase `json:"purchases"`
+	Capital   []Point    `json:"capital"` // деньги плюс купленный товар
+	Next      int64      `json:"next"`
+}
+
+func (w *Wallet) invested() (s int64) {
+	for _, p := range w.Purchases {
+		if p.SoldAt == 0 {
+			s += p.Buy
+		}
+	}
+	return
+}
+
+func (w *Wallet) earned() (s int64) {
+	for _, p := range w.Purchases {
+		if p.SoldAt != 0 {
+			s += p.Net - p.Buy
+		}
+	}
+	return
+}
+
+// mark записывает точку на график капитала.
+func (w *Wallet) mark() {
+	if !w.Known {
+		return
+	}
+	w.Capital = append(w.Capital, Point{time.Now().UnixMilli(), w.Balance + w.invested()})
+	if len(w.Capital) > 2000 {
+		w.Capital = w.Capital[len(w.Capital)-2000:]
+	}
+}
+
+type Config struct {
+	Region     string             `json:"region"`
+	ClientID   string             `json:"clientId"`
+	Secret     string             `json:"secret"`
+	Webhook    string             `json:"webhook"`
+	DiscordOn  bool               `json:"discordOn"`
+	MinPercent float64            `json:"minPercent"`
+	MinProfit  int64              `json:"minProfit"`
+	Auto       bool               `json:"auto"`
+	Either     bool               `json:"either"` // хватит одного из двух порогов
+	Fee        float64            `json:"fee"`
+	Reserve    float64            `json:"reserve"`
+	Days       float64            `json:"days"`
+	MinSales   int                `json:"minSales"`
+	Off        []string           `json:"off"` // выключенные категории
+	Paint      string             `json:"paint"`
+	Sound      bool               `json:"sound"`
+	Paused     bool               `json:"paused"`
+	Background bool               `json:"background"` // работать без открытой вкладки
+	Copy       bool               `json:"copy"`       // копировать имя при выборе лота
+	Token      string             `json:"token"`      // пропуск для вкладки
+	Favs       []Fav              `json:"favs"`
+	Wallets    map[string]*Wallet `json:"wallets"`
+}
+
+func defaultConfig() *Config {
+	return &Config{Region: "RU", MinPercent: 10, MinProfit: 5000, Auto: true, Fee: 5, Reserve: 10,
+		Days: 3, MinSales: 5, Paint: "green", Sound: true, DiscordOn: true, Copy: true, Wallets: map[string]*Wallet{}}
+}
+
+func loadConfig(path string) *Config {
+	c := defaultConfig()
+	b, err := os.ReadFile(path)
+	if err == nil {
+		if json.Unmarshal(b, c) != nil {
+			// Файл испорчен: сохраняем его рядом и начинаем с чистого листа.
+			os.Rename(path, path+".broken")
+			c = defaultConfig()
+		}
+	}
+	if c.Wallets == nil {
+		c.Wallets = map[string]*Wallet{}
+	}
+	c.clamp()
+	return c
+}
+
+func clampF(v, lo, hi float64) float64 {
+	if !(v >= lo) {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func (c *Config) clamp() {
+	c.MinPercent = clampF(c.MinPercent, 1, 1000)
+	c.Fee = clampF(c.Fee, 0, 50)
+	c.Reserve = clampF(c.Reserve, 0, 90)
+	c.Days = clampF(c.Days, 1, 14)
+	c.MinSales = int(clampF(float64(c.MinSales), 3, 50))
+	if c.MinProfit < 0 {
+		c.MinProfit = 0
+	}
+	switch c.Region {
+	case "RU", "EU", "NA", "SEA", "NEA":
+	default:
+		c.Region = "RU"
+	}
+	switch c.Paint {
+	case "green", "blue", "pink", "graphite":
+	default:
+		c.Paint = "green"
+	}
+}
+
+func saveConfig(path string, c *Config) error {
+	b, err := json.MarshalIndent(c, "", " ")
+	if err != nil {
+		return err
+	}
+	os.MkdirAll(filepath.Dir(path), 0o700)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}

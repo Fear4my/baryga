@@ -1,0 +1,34 @@
+# Собирает программу, когда на GitHub публикуют новый выпуск,
+# и прикладывает готовые файлы к нему. Дальше их скачивает кнопка «Обновить».
+name: Выпуск
+on:
+  release:
+    types: [published]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: Проверка
+        run: go test .
+      - name: Сборка
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          VERSION="${TAG#v}"
+          echo "$VERSION" | grep -Eq '^[0-9]+(\.[0-9]+){1,3}$'
+          FLAGS="-X main.appVersion=$VERSION -X main.updateRepo=$GITHUB_REPOSITORY"
+          mkdir out
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-H windowsgui $FLAGS" -o out/Baryga.exe .
+          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$FLAGS" -o out/baryga-linux .
+      - name: Прикладываю файлы к выпуску
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" out/Baryga.exe out/baryga-linux --clobber

@@ -1,0 +1,486 @@
+package main
+
+import (
+	"context"
+	"crypto/subtle"
+	"embed"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"net/http"
+	"path"
+	"sort"
+	"strings"
+	"time"
+)
+
+//go:embed ui
+var uiFS embed.FS
+
+var mimeTypes = map[string]string{".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+	".json": "application/json; charset=utf-8", ".webp": "image/webp", ".png": "image/png", ".woff2": "font/woff2"}
+
+type stateView struct {
+	App     string         `json:"app"`
+	Version int64          `json:"version"`
+	Demo    bool           `json:"demo"`
+	Problem string         `json:"problem"` // "key", "access", "net" или пусто
+	NetErr  string         `json:"netErr"`
+	HookErr string         `json:"hookErr"`
+	Total   int            `json:"total"`
+	Scanned int            `json:"scanned"`
+	LastID  string         `json:"lastId"`
+	LastAt  int64          `json:"lastAt"`
+	Fresh   int64          `json:"fresh"`
+	MinP    int64          `json:"minProfitNow"`
+	Spend   int64          `json:"spendable"`
+	Deals   []Deal         `json:"deals"`
+	Wallet  walletView     `json:"wallet"`
+	Favs    []favView      `json:"favs"`
+	Config  map[string]any `json:"config"`
+	Now     int64          `json:"now"`
+	Update  updateView     `json:"update"`
+}
+
+type holding struct {
+	Purchase
+	NowUnit int64 `json:"nowUnit"` // по какой цене выставлять сейчас
+	NowNet  int64 `json:"nowNet"`
+}
+
+type walletView struct {
+	Known    bool      `json:"known"`
+	Balance  int64     `json:"balance"`
+	Invested int64     `json:"invested"`
+	Earned   int64     `json:"earned"`
+	Hold     []holding `json:"hold"`
+	Sold     []holding `json:"sold"`
+	Capital  []Point   `json:"capital"`
+}
+
+type favView struct {
+	Fav
+	Scanned  bool    `json:"scanned"`
+	Market   int64   `json:"market"`
+	Cheapest int64   `json:"cheapest"`
+	CheapLot int64   `json:"cheapLot"`
+	CheapN   int     `json:"cheapN"`
+	Change   float64 `json:"change"`
+	PerDay   float64 `json:"perDay"`
+	Hit      bool    `json:"hit"`
+}
+
+func (a *App) view() stateView {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := time.Now()
+	w := a.wallet()
+	v := stateView{App: appVersion, Version: a.version, Demo: a.market.Demo(), NetErr: a.netErr, HookErr: a.hookErr,
+		LastID: a.lastID, LastAt: a.lastAt.UnixMilli(), Fresh: a.fresh, MinP: a.minProfit(),
+		Spend: a.spendable(), Now: now.UnixMilli(), Update: a.up.view(), Deals: []Deal{}, Favs: []favView{}}
+	switch {
+	case errors.Is(a.fatal, errKey):
+		v.Problem = "key"
+	case errors.Is(a.fatal, errAccess):
+		v.Problem = "access"
+	case a.netErr != "":
+		v.Problem = "net"
+	case a.partial():
+		v.Problem = "part"
+	}
+	var all []Deal
+	for _, id := range a.order {
+		s := a.st[id]
+		if a.catOff(catOf(id)) && !a.isFav(id) {
+			continue
+		}
+		v.Total++
+		if !s.scanned.IsZero() {
+			v.Scanned++
+		}
+		for _, d := range s.deals {
+			if a.hidden[d.Key] || d.Ends-now.UnixMilli() < 60000 || !a.passes(d) {
+				continue
+			}
+			d.Afford = !w.Known || d.Buy <= v.Spend
+			all = append(all, d)
+		}
+	}
+	if w.Known {
+		var can []int
+		var sub []Deal
+		for i, d := range all {
+			if d.Afford {
+				can = append(can, i)
+				sub = append(sub, d)
+			}
+		}
+		for _, i := range pickPlan(sub, v.Spend) {
+			all[can[i]].Plan = true
+		}
+	}
+	sort.SliceStable(all, func(i, j int) bool {
+		if all[i].Plan != all[j].Plan {
+			return all[i].Plan
+		}
+		if all[i].Afford != all[j].Afford {
+			return all[i].Afford
+		}
+		return score(all[i]) > score(all[j])
+	})
+	if len(all) > 400 {
+		all = all[:400]
+	}
+	v.Deals = append(v.Deals, all...)
+
+	wv := walletView{Known: w.Known, Balance: w.Balance, Invested: w.invested(), Earned: w.earned(),
+		Hold: []holding{}, Sold: []holding{}, Capital: append([]Point{}, w.Capital...)}
+	for i := len(w.Purchases) - 1; i >= 0; i-- {
+		p := w.Purchases[i]
+		h := holding{Purchase: p}
+		if p.SoldAt != 0 {
+			if len(wv.Sold) < 100 {
+				wv.Sold = append(wv.Sold, h)
+			}
+			continue
+		}
+		h.NowUnit = p.Target / int64(max(p.Amount, 1))
+		if s := a.st[p.ID]; s != nil && !s.scanned.IsZero() {
+			lot := Lot{Amount: int32(p.Amount), Buyout: p.Buy, End: stamp(now.Add(time.Hour)), V: Variant{Q: int16(p.Q), P: int16(p.P), Bonus: bonusOf(p.Bonus)}}
+			if q, ok := quoteLot(lot, -1, s.lots, s.sales, a.opts(s, now)); ok {
+				h.NowUnit = int64(q.Sell)
+			}
+		}
+		h.NowNet = netOf(h.NowUnit*int64(p.Amount), a.cfg.Fee)
+		wv.Hold = append(wv.Hold, h)
+	}
+	v.Wallet = wv
+
+	for _, f := range a.cfg.Favs {
+		v.Favs = append(v.Favs, a.favView(f, now))
+	}
+	c := a.cfg
+	v.Config = map[string]any{"region": c.Region, "clientId": c.ClientID, "hasSecret": c.Secret != "",
+		"hasWebhook": c.Webhook != "", "discordOn": c.DiscordOn, "minPercent": c.MinPercent, "minProfit": c.MinProfit,
+		"auto": c.Auto, "either": c.Either, "fee": c.Fee, "reserve": c.Reserve, "days": c.Days, "minSales": c.MinSales,
+		"off": append([]string{}, c.Off...), "paint": c.Paint, "sound": c.Sound, "paused": c.Paused, "background": c.Background, "copy": c.Copy}
+	return v
+}
+
+func (a *App) opts(s *itemState, now time.Time) quoteOpts {
+	return quoteOpts{Now: now, Days: a.cfg.Days, Covered: s.covered, MinSales: a.cfg.MinSales}
+}
+
+func netOf(total int64, fee float64) int64 {
+	return total - int64(float64(total)*fee/100+0.999999)
+}
+
+func (a *App) favView(f Fav, now time.Time) favView {
+	v := favView{Fav: f}
+	s := a.st[f.ID]
+	if s == nil || s.scanned.IsZero() {
+		return v
+	}
+	v.Scanned = true
+	var sales, day []Sale
+	for _, x := range s.sales {
+		if f.Q >= 0 && int(x.V.Q) != f.Q {
+			continue
+		}
+		if x.Time.Age(now) <= 24*time.Hour {
+			day = append(day, x)
+		} else {
+			sales = append(sales, x)
+		}
+	}
+	all := dropJunk(append(append([]Sale{}, day...), sales...))
+	if len(all) > 0 {
+		v.Market = int64(quantile(units(all), 0.5))
+		v.PerDay = float64(len(all)) / clampF(s.covered, 1.0/24, 30)
+	}
+	if day, sales = dropJunk(day), dropJunk(sales); len(day) >= 5 && len(sales) >= 5 {
+		was := quantile(units(sales), 0.5)
+		v.Change = (quantile(units(day), 0.5) - was) / was * 100
+	}
+	best := 0.0
+	for _, l := range s.lots {
+		if l.Buyout > 0 && (f.Q < 0 || int(l.V.Q) == f.Q) && (best == 0 || l.Unit() < best) {
+			best = l.Unit()
+			v.Cheapest, v.CheapLot, v.CheapN = int64(l.Unit()), l.Buyout, int(l.Amount)
+		}
+	}
+	v.Hit = f.Below > 0 && best > 0 && best <= float64(f.Below)
+	return v
+}
+
+// itemPage это страница одного предмета с графиком.
+type itemPage struct {
+	at    time.Time
+	Sales []saleView `json:"sales"`
+	Lots  []lotView  `json:"lots"`
+	Total int        `json:"total"`
+}
+
+type saleView struct {
+	T int64  `json:"t"`
+	U int64  `json:"u"`
+	N int    `json:"n"`
+	Q int    `json:"q"`
+	P int    `json:"p"`
+	B string `json:"b"`
+}
+
+type lotView struct {
+	Buy  int64  `json:"buy"`
+	U    int64  `json:"u"`
+	N    int    `json:"n"`
+	Q    int    `json:"q"`
+	P    int    `json:"p"`
+	B    string `json:"b"`
+	Ends int64  `json:"ends"`
+}
+
+func (a *App) itemPage(ctx context.Context, id string) (*itemPage, error) {
+	a.mu.Lock()
+	m, gen := a.market, a.gen
+	if p := a.itemTTL[id]; p != nil && time.Since(p.at) < 45*time.Second {
+		a.mu.Unlock()
+		return p, nil
+	}
+	a.mu.Unlock()
+	lots, total, err := fetchLots(ctx, m, id, 3)
+	if err != nil {
+		return nil, err
+	}
+	sales, _, err := fetchSales(ctx, m, id, 30, 5)
+	if err != nil {
+		return nil, err
+	}
+	p := &itemPage{at: time.Now(), Total: total, Sales: []saleView{}, Lots: []lotView{}}
+	for _, s := range sales {
+		p.Sales = append(p.Sales, saleView{int64(s.Time), int64(s.Unit()), int(s.Amount), int(s.V.Q), int(s.V.P), s.V.Bonus.String()})
+	}
+	for _, l := range lots {
+		if l.Buyout > 0 {
+			p.Lots = append(p.Lots, lotView{l.Buyout, int64(l.Unit()), int(l.Amount), int(l.V.Q), int(l.V.P), l.V.Bonus.String(), int64(l.End)})
+		}
+	}
+	a.mu.Lock()
+	if a.gen == gen {
+		if len(a.itemTTL) > 50 {
+			a.itemTTL = map[string]*itemPage{}
+		}
+		a.itemTTL[id] = p
+	}
+	a.mu.Unlock()
+	return p, nil
+}
+
+type server struct {
+	app   *App
+	token string
+	host  string
+	open  func()
+}
+
+// ok пускает только наше окно: у него есть секретный пропуск в куке.
+func (s *server) ok(r *http.Request) bool {
+	if r.Host != s.host {
+		return false
+	}
+	if o := r.Header.Get("Origin"); o != "" && o != "http://"+s.host {
+		return false
+	}
+	c, err := r.Cookie("baryga")
+	return err == nil && subtle.ConstantTimeCompare([]byte(c.Value), []byte(s.token)) == 1
+}
+
+func reply(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	json.NewEncoder(w).Encode(v)
+}
+
+func fail(w http.ResponseWriter, msg string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(400)
+	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Host == s.host && r.URL.Path == "/" && r.URL.Query().Get("k") != "" {
+		if subtle.ConstantTimeCompare([]byte(r.URL.Query().Get("k")), []byte(s.token)) == 1 {
+			http.SetCookie(w, &http.Cookie{Name: "baryga", Value: s.token, Path: "/", MaxAge: 365 * 24 * 3600, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			// Кука строгая, поэтому на главную переходим уже со своей страницы.
+			w.Write([]byte(`<!doctype html><meta charset="utf-8"><title>Барыга</title><style>html{background:#1c4744}</style><script>location.replace("/")</script>`))
+			return
+		}
+	}
+	if !s.ok(r) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusForbidden)
+		w.Write([]byte(`<!doctype html><meta charset="utf-8"><title>Барыга</title><style>html{background:#1c4744;color:#edf2ea;font:20px/1.5 sans-serif}body{max-width:34em;margin:18vh auto;padding:0 24px}</style>Эта вкладка осталась от прошлого раза. Закрой её и запусти Baryga.exe: откроется новая.`))
+		return
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		s.api(w, r)
+		return
+	}
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
+	if strings.HasPrefix(r.URL.Path, "/icons/") || strings.HasPrefix(r.URL.Path, "/fonts/") {
+		w.Header().Set("Cache-Control", "max-age=86400")
+	} else {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+	// Типы пишем сами: в Windows они берутся из реестра, а там бывает мусор.
+	if t := mimeTypes[path.Ext(r.URL.Path)]; t != "" {
+		w.Header().Set("Content-Type", t)
+	}
+	sub, _ := fs.Sub(uiFS, "ui")
+	http.FileServerFS(sub).ServeHTTP(w, r)
+}
+
+func (s *server) events(w http.ResponseWriter, r *http.Request) {
+	a := s.app
+	c := make(chan struct{}, 1)
+	a.mu.Lock()
+	a.subs[c], a.seenSub = true, true
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		delete(a.subs, c)
+		a.lastSub = time.Now()
+		a.mu.Unlock()
+	}()
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	f, _ := w.(http.Flusher)
+	w.Write([]byte("data: hi\n\n"))
+	f.Flush()
+	tick := time.NewTicker(20 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-c:
+			sleep(r.Context(), 700*time.Millisecond) // не чаще, чем глаз успевает
+			select {
+			case <-c:
+			default:
+			}
+			if _, err := w.Write([]byte("data: new\n\n")); err != nil {
+				return
+			}
+		case <-tick.C:
+			if _, err := w.Write([]byte(": ping\n\n")); err != nil {
+				return
+			}
+		}
+		f.Flush()
+	}
+}
+
+func (s *server) api(w http.ResponseWriter, r *http.Request) {
+	a := s.app
+	name := strings.TrimPrefix(r.URL.Path, "/api/")
+	if r.Method == "GET" {
+		switch name {
+		case "state":
+			reply(w, a.view())
+		case "events":
+			s.events(w, r)
+		case "item":
+			id := r.URL.Query().Get("id")
+			if itemByID[id] == nil {
+				fail(w, "Такого предмета нет")
+				return
+			}
+			p, err := a.itemPage(urgent(r.Context()), id)
+			if err != nil {
+				fail(w, "Не получилось загрузить: "+err.Error())
+				return
+			}
+			reply(w, p)
+		default:
+			http.NotFound(w, r)
+		}
+		return
+	}
+	if r.Method != "POST" || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		http.Error(w, "нельзя", http.StatusMethodNotAllowed)
+		return
+	}
+	var in struct {
+		ID, Key, Secret, ClientID, Region, Webhook string
+		N, Price, Below                            int64
+		Q                                          int
+		On                                         bool
+		Set                                        map[string]json.RawMessage
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil {
+		fail(w, "Не понял запрос")
+		return
+	}
+	msg, err := "", error(nil)
+	switch name {
+	case "key":
+		msg, err = a.setKey(r.Context(), strings.TrimSpace(in.ClientID), strings.TrimSpace(in.Secret), in.Region)
+	case "webhook":
+		msg, err = a.setWebhook(r.Context(), strings.TrimSpace(in.Webhook))
+	case "config":
+		err = a.setConfig(in.Set)
+	case "balance":
+		err = a.setBalance(in.Price)
+	case "buy":
+		msg, err = a.buy(in.Key)
+	case "unbuy":
+		err = a.unbuy(in.N)
+	case "sell":
+		msg, err = a.sell(in.N, in.Price)
+	case "hide":
+		a.mu.Lock()
+		if in.On {
+			a.hidden[in.Key] = true
+		} else {
+			delete(a.hidden, in.Key)
+		}
+		a.bump()
+		a.mu.Unlock()
+	case "check":
+		if err = a.up.check(r.Context()); err == nil {
+			if v := a.up.view(); v.Found != "" {
+				msg = "Есть версия " + v.Found
+			} else {
+				msg = "У тебя самая новая версия"
+			}
+		}
+	case "update":
+		// Качаем в фоне, чтобы вкладка могла показывать проценты.
+		go func() {
+			exe, err := a.up.install(context.Background())
+			if err != nil {
+				a.mu.Lock()
+				a.bump()
+				a.mu.Unlock()
+				return
+			}
+			a.stop(exe)
+		}()
+	case "quit":
+		defer a.stop("")
+	case "fav":
+		err = a.setFav(in.ID, in.On, in.Q, in.Below)
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		fail(w, err.Error())
+		return
+	}
+	reply(w, map[string]string{"ok": msg})
+}
