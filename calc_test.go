@@ -390,3 +390,48 @@ func TestHostFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestOverlayDrawsEveryState(t *testing.T) {
+	a := newApp(t.TempDir(), "")
+	a.market = newDemo(1)
+	long := Deal{Key: "a", ID: "9nd0", Q: 5, P: 15, Amount: 300, Buy: 999999999, SellUnit: 1234567, SellTotal: 1999999999, Profit: 888888888, Percent: 88, Afford: true, Rough: true}
+	many := []Deal{long}
+	for i := 0; i < 20; i++ {
+		d := long
+		d.Key = fmt.Sprint(i)
+		many = append(many, d)
+	}
+	for name, m := range map[string]*overlayModel{
+		"пусто":   {st: stateView{}, key: "F8"},
+		"нищий":   {st: stateView{Deals: []Deal{{ID: "нет такого", Buy: 5}}, Wallet: walletView{Known: true}}, key: "F8"},
+		"лоты":    {st: stateView{Deals: many}, key: "Alt+B", sel: "15", copied: true},
+		"продажа": {st: stateView{Wallet: walletView{Hold: []holding{{Purchase: Purchase{ID: "9nd0", Q: 9, P: 5, Amount: 0, Buy: 100}, NowNet: 5}}}}, sell: true, key: "Alt+B"},
+	} {
+		for _, s := range []float64{1, 1.25, 2} {
+			img, hits := drawOverlay(m, s)
+			if img.Rect.Dx() != int(overW*s+.999) || len(hits) == 0 {
+				t.Error(name, img.Rect)
+			}
+			for _, h := range hits {
+				if !h.r.In(img.Rect) {
+					t.Errorf("%s: кнопка %s за краем: %v из %v", name, h.action, h.r, img.Rect)
+				}
+			}
+		}
+	}
+	m := &overlayModel{st: stateView{Deals: many}, key: "Alt+B"}
+	for i := 0; i < 30; i++ {
+		m.move(1)
+		_, hits := drawOverlay(m, 1)
+		seen := false
+		for _, h := range hits {
+			seen = seen || h.action == "pick" && h.arg == m.sel
+		}
+		if !seen {
+			t.Fatal("выбранный лот не виден", i, m.sel)
+		}
+	}
+	if m.sel != "19" {
+		t.Fatal(m.sel)
+	}
+}

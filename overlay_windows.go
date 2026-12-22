@@ -1,0 +1,615 @@
+package main
+
+import (
+	"image"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+// Показывает окошко поверх других окон и держит значок у часов.
+// Это обычное окно Windows «всегда сверху»: в игру программа не лезет,
+// её память не читает и клавиши за тебя не нажимает.
+
+var (
+	user32   = syscall.NewLazyDLL("user32.dll")
+	gdi32    = syscall.NewLazyDLL("gdi32.dll")
+	shell32  = syscall.NewLazyDLL("shell32.dll")
+	kernel32 = syscall.NewLazyDLL("kernel32.dll")
+	shcore   = syscall.NewLazyDLL("shcore.dll")
+)
+
+func call(d *syscall.LazyDLL, name string, a ...uintptr) uintptr {
+	p := d.NewProc(name)
+	if p.Find() != nil {
+		return 0
+	}
+	r, _, _ := p.Call(a...)
+	return r
+}
+
+func utf16(s string) *uint16 { p, _ := syscall.UTF16PtrFromString(s); return p }
+
+type (
+	point struct{ x, y int32 }
+	rect  struct{ l, t, r, b int32 }
+	msgT  struct {
+		hwnd    uintptr
+		message uint32
+		wParam  uintptr
+		lParam  uintptr
+		time    uint32
+		pt      point
+	}
+	wndClass struct {
+		size, style            uint32
+		proc                   uintptr
+		clsExtra, wndExtra     int32
+		inst, icon, cursor, bg uintptr
+		menu, name             *uint16
+		iconSm                 uintptr
+	}
+	monitorInfo struct {
+		size          uint32
+		monitor, work rect
+		flags         uint32
+	}
+	bitmapInfo struct {
+		size          uint32
+		width, height int32
+		planes, bits  uint16
+		compression   uint32
+		sizeImage     uint32
+		xppm, yppm    int32
+		used, imp     uint32
+		colors        [4]byte
+	}
+	notifyIcon struct {
+		size             uint32
+		hwnd             uintptr
+		id, flags, msg   uint32
+		icon             uintptr
+		tip              [128]uint16
+		state, stateMask uint32
+		info             [256]uint16
+		version          uint32
+		title            [64]uint16
+		infoFlags        uint32
+		guid             [16]byte
+		balloon          uintptr
+	}
+)
+
+const (
+	wmDestroy       = 0x0002
+	wmClose         = 0x0010
+	wmMouseActivate = 0x0021
+	wmDisplayChange = 0x007E
+	wmTimer         = 0x0113
+	wmMouseMove     = 0x0200
+	wmLButtonDown   = 0x0201
+	wmLButtonUp     = 0x0202
+	wmRButtonUp     = 0x0205
+	wmMouseWheel    = 0x020A
+	wmCaptureLost   = 0x0215
+	wmDpiChanged    = 0x02E0
+	wmHotkey        = 0x0312
+	wmTray          = 0x8001
+	wmReload        = 0x8002
+
+	hkToggle = 1
+	hkUp     = 2
+	hkDown   = 3
+
+	modAlt      = 1
+	modNoRepeat = 0x4000
+)
+
+type overlayWin struct {
+	app  *App
+	page func()
+	done chan struct{}
+
+	mu   sync.Mutex
+	hwnd uintptr
+	err  string
+
+	// Дальше всё живёт только в потоке окна.
+	m          overlayModel
+	hits       []hit
+	shown      bool
+	on         bool
+	scale      float64
+	w, h       int
+	mon        rect
+	x, y       int32
+	drag       bool
+	grab       point
+	press      string
+	noteAt     time.Time
+	version    int64
+	drawn      time.Time
+	fresh      int64
+	beeped     time.Time
+	taskbarMsg uint32
+}
+
+func startOverlay(a *App, page func()) overlayer {
+	o := &overlayWin{app: a, page: page, done: make(chan struct{})}
+	ready := make(chan bool, 1)
+	go o.loop(ready)
+	if !<-ready {
+		return nil
+	}
+	return o
+}
+
+func (o *overlayWin) problem() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.err
+}
+
+func (o *overlayWin) post(m uint32) {
+	o.mu.Lock()
+	h := o.hwnd
+	o.mu.Unlock()
+	if h != 0 {
+		call(user32, "PostMessageW", h, uintptr(m), 0, 0)
+	}
+}
+
+func (o *overlayWin) reload() { o.post(wmReload) }
+
+func (o *overlayWin) close() {
+	o.post(wmClose)
+	select {
+	case <-o.done:
+	case <-time.After(2 * time.Second):
+	}
+}
+
+func (o *overlayWin) loop(ready chan bool) {
+	runtime.LockOSThread()
+	defer close(o.done)
+	inst := call(kernel32, "GetModuleHandleW", 0)
+	name := utf16("BarygaOverlay")
+	wc := wndClass{proc: syscall.NewCallback(o.proc), inst: inst, name: name,
+		icon: call(user32, "LoadIconW", inst, 1), cursor: call(user32, "LoadCursorW", 0, 32512)}
+	wc.size = uint32(unsafe.Sizeof(wc))
+	call(user32, "RegisterClassExW", uintptr(unsafe.Pointer(&wc)))
+	// Поверх всех, без кнопки на панели задач и без перехвата фокуса у игры.
+	const exStyle = 0x8 | 0x80 | 0x80000 | 0x08000000
+	h := call(user32, "CreateWindowExW", exStyle, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(utf16("Барыга"))),
+		0x80000000, 0, 0, 10, 10, 0, 0, inst, 0)
+	if h == 0 {
+		logf("окошко поверх игры не создалось")
+		ready <- false
+		return
+	}
+	o.mu.Lock()
+	o.hwnd = h
+	o.mu.Unlock()
+	o.taskbarMsg = uint32(call(user32, "RegisterWindowMessageW", uintptr(unsafe.Pointer(utf16("TaskbarCreated")))))
+	o.app.mu.Lock()
+	o.fresh = o.app.fresh
+	o.app.mu.Unlock()
+	o.setup()
+	call(user32, "SetTimer", h, 1, 500, 0)
+	ready <- true
+	var m msgT
+	for int32(call(user32, "GetMessageW", uintptr(unsafe.Pointer(&m)), 0, 0, 0)) > 0 {
+		call(user32, "TranslateMessage", uintptr(unsafe.Pointer(&m)))
+		call(user32, "DispatchMessageW", uintptr(unsafe.Pointer(&m)))
+	}
+}
+
+// parseKey понимает записи вроде «Alt+B» и «F8».
+func parseKey(s string) (mod, vk uintptr) {
+	if rest, ok := strings.CutPrefix(s, "Alt+"); ok {
+		mod, s = modAlt, rest
+	}
+	switch {
+	case len(s) == 1:
+		vk = uintptr(s[0])
+	case strings.HasPrefix(s, "F"):
+		n := uintptr(0)
+		for _, c := range s[1:] {
+			n = n*10 + uintptr(c-'0')
+		}
+		vk = 0x6F + n
+	case s == "Insert":
+		vk = 0x2D
+	}
+	return
+}
+
+// setup применяет настройки: клавишу, значок у часов, включено ли окошко.
+func (o *overlayWin) setup() {
+	o.app.mu.Lock()
+	on, key, told := o.app.cfg.Overlay, o.app.cfg.OverlayKey, o.app.cfg.TrayTold
+	o.app.mu.Unlock()
+	call(user32, "UnregisterHotKey", o.hwnd, hkToggle)
+	err := ""
+	if on {
+		mod, vk := parseKey(key)
+		if call(user32, "RegisterHotKey", o.hwnd, hkToggle, mod|modNoRepeat, vk) == 0 {
+			err = "Клавишу " + key + " уже заняла другая программа, выбери другую"
+			logf("%s", err)
+		}
+	} else {
+		o.hide()
+	}
+	o.m.key = key
+	if on != o.on {
+		o.on = on
+		if on {
+			o.tray(0, "")
+			if !told {
+				o.tray(1, "Барыга теперь живёт у часов. В игре нажми "+key+", и покажу лучшие лоты.")
+				o.app.mu.Lock()
+				o.app.cfg.TrayTold = true
+				o.app.save()
+				o.app.mu.Unlock()
+			}
+		} else {
+			o.tray(2, "")
+		}
+	}
+	o.mu.Lock()
+	o.err = err
+	o.mu.Unlock()
+	if o.shown {
+		o.paint(true)
+	}
+}
+
+func (o *overlayWin) tray(op uintptr, info string) {
+	n := notifyIcon{hwnd: o.hwnd, id: 1, flags: 1 | 2 | 4, msg: wmTray,
+		icon: call(user32, "LoadIconW", call(kernel32, "GetModuleHandleW", 0), 1)}
+	n.size = uint32(unsafe.Sizeof(n))
+	copy(n.tip[:127], syscall.StringToUTF16("Барыга"))
+	if info != "" {
+		n.flags |= 0x10
+		copy(n.info[:255], syscall.StringToUTF16(info))
+		copy(n.title[:63], syscall.StringToUTF16("Барыга"))
+		n.infoFlags = 0
+	}
+	call(shell32, "Shell_NotifyIconW", op, uintptr(unsafe.Pointer(&n)))
+}
+
+func (o *overlayWin) menu() {
+	h := call(user32, "CreatePopupMenu")
+	add := func(id uintptr, s string) {
+		call(user32, "AppendMenuW", h, 0, id, uintptr(unsafe.Pointer(utf16(s))))
+	}
+	add(1, "Открыть страницу")
+	add(2, "Окошко поверх игры ("+o.m.key+")")
+	call(user32, "AppendMenuW", h, 0x800, 0, 0)
+	add(3, "Выключить Барыгу")
+	var p point
+	call(user32, "GetCursorPos", uintptr(unsafe.Pointer(&p)))
+	call(user32, "SetForegroundWindow", o.hwnd) // иначе меню не закроется само
+	id := call(user32, "TrackPopupMenu", h, 0x100|0x80|0x2, uintptr(p.x), uintptr(p.y), 0, o.hwnd, 0)
+	call(user32, "DestroyMenu", h)
+	switch id {
+	case 1:
+		o.page()
+	case 2:
+		o.toggle()
+	case 3:
+		o.app.stop("")
+	}
+}
+
+func (o *overlayWin) toggle() {
+	if o.shown {
+		o.hide()
+	} else {
+		o.show()
+	}
+}
+
+func (o *overlayWin) show() {
+	// Показываемся на том мониторе, где сейчас игра.
+	mon := call(user32, "MonitorFromWindow", call(user32, "GetForegroundWindow"), 1)
+	mi := monitorInfo{}
+	mi.size = uint32(unsafe.Sizeof(mi))
+	call(user32, "GetMonitorInfoW", mon, uintptr(unsafe.Pointer(&mi)))
+	o.mon = mi.monitor
+	var dx, dy uint32
+	o.scale = 1
+	if shcore.NewProc("GetDpiForMonitor").Find() == nil {
+		call(shcore, "GetDpiForMonitor", mon, 0, uintptr(unsafe.Pointer(&dx)), uintptr(unsafe.Pointer(&dy)))
+		if dx >= 96 {
+			o.scale = float64(dx) / 96
+		}
+	}
+	o.app.mu.Lock()
+	x, y, moved := o.app.cfg.OverlayX, o.app.cfg.OverlayY, o.app.cfg.OverlayMoved
+	o.app.mu.Unlock()
+	if !moved {
+		x, y = int(o.mon.r-o.mon.l)-int((overW+24)*o.scale), int(90*o.scale)
+	}
+	o.x, o.y = o.mon.l+int32(x), o.mon.t+int32(y)
+	o.shown, o.m.top, o.m.copied, o.m.note, o.m.sel = true, 0, false, "", ""
+	o.paint(true)
+	call(user32, "ShowWindow", o.hwnd, 8)
+	o.raise()
+	mod, _ := parseKey(o.m.key)
+	if mod == 0 {
+		mod = modAlt
+	}
+	call(user32, "RegisterHotKey", o.hwnd, hkUp, mod, 0x26)
+	call(user32, "RegisterHotKey", o.hwnd, hkDown, mod, 0x28)
+}
+
+func (o *overlayWin) hide() {
+	if !o.shown {
+		return
+	}
+	o.shown = false
+	call(user32, "UnregisterHotKey", o.hwnd, hkUp)
+	call(user32, "UnregisterHotKey", o.hwnd, hkDown)
+	call(user32, "ShowWindow", o.hwnd, 0)
+}
+
+// raise возвращает окошко наверх, не забирая фокус у игры.
+func (o *overlayWin) raise() {
+	call(user32, "SetWindowPos", o.hwnd, ^uintptr(0), 0, 0, 0, 0, 0x1|0x2|0x10|0x200)
+}
+
+func (o *overlayWin) say(s string) { o.m.note, o.noteAt = s, time.Now() }
+
+// paint перерисовывает окошко, если есть что нового.
+func (o *overlayWin) paint(force bool) {
+	o.app.mu.Lock()
+	ver := o.app.version
+	o.app.mu.Unlock()
+	if !force && ver == o.version && time.Since(o.drawn) < 20*time.Second {
+		return
+	}
+	if force || ver != o.version || len(o.m.st.Config) == 0 {
+		o.m.st = o.app.view()
+	}
+	o.version, o.drawn = ver, time.Now()
+	img, hits := drawOverlay(&o.m, o.scale)
+	o.hits = hits
+	o.w, o.h = img.Rect.Dx(), img.Rect.Dy()
+	o.keepOnScreen()
+	o.push(img)
+}
+
+func (o *overlayWin) keepOnScreen() {
+	o.x = max(min(o.x, o.mon.r-int32(o.w)), o.mon.l)
+	o.y = max(min(o.y, o.mon.b-int32(o.h)), o.mon.t)
+}
+
+func (o *overlayWin) push(img *image.RGBA) {
+	screen := call(user32, "GetDC", 0)
+	dc := call(gdi32, "CreateCompatibleDC", screen)
+	bi := bitmapInfo{width: int32(o.w), height: -int32(o.h), planes: 1, bits: 32}
+	bi.size = 40
+	var bits unsafe.Pointer
+	bmp := call(gdi32, "CreateDIBSection", dc, uintptr(unsafe.Pointer(&bi)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
+	if bmp != 0 && bits != nil {
+		dst := unsafe.Slice((*byte)(bits), o.w*o.h*4)
+		for i := 0; i+3 < len(img.Pix) && i+3 < len(dst); i += 4 {
+			dst[i], dst[i+1], dst[i+2], dst[i+3] = img.Pix[i+2], img.Pix[i+1], img.Pix[i], img.Pix[i+3]
+		}
+		old := call(gdi32, "SelectObject", dc, bmp)
+		pos, size, src := point{o.x, o.y}, point{int32(o.w), int32(o.h)}, point{}
+		blend := [4]byte{0, 0, 255, 1}
+		call(user32, "UpdateLayeredWindow", o.hwnd, screen, uintptr(unsafe.Pointer(&pos)), uintptr(unsafe.Pointer(&size)),
+			dc, uintptr(unsafe.Pointer(&src)), 0, uintptr(unsafe.Pointer(&blend)), 2)
+		call(gdi32, "SelectObject", dc, old)
+		call(gdi32, "DeleteObject", bmp)
+	}
+	call(gdi32, "DeleteDC", dc)
+	call(user32, "ReleaseDC", 0, screen)
+}
+
+func (o *overlayWin) copyName(id string) bool {
+	if call(user32, "OpenClipboard", o.hwnd) == 0 {
+		return false
+	}
+	defer call(user32, "CloseClipboard")
+	u := syscall.StringToUTF16(nameOf(id))
+	mem := call(kernel32, "GlobalAlloc", 2, uintptr(len(u)*2))
+	p := call(kernel32, "GlobalLock", mem)
+	if p == 0 {
+		return false
+	}
+	call(kernel32, "RtlMoveMemory", p, uintptr(unsafe.Pointer(&u[0])), uintptr(len(u)*2))
+	call(kernel32, "GlobalUnlock", mem)
+	call(user32, "EmptyClipboard")
+	return call(user32, "SetClipboardData", 13, mem) != 0
+}
+
+func (o *overlayWin) find(lp uintptr) *hit {
+	p := image.Pt(int(int16(lp)), int(int16(lp>>16)))
+	for i := len(o.hits) - 1; i >= 0; i-- { // кнопки лежат поверх строк
+		if p.In(o.hits[i].r) {
+			return &o.hits[i]
+		}
+	}
+	return nil
+}
+
+func (o *overlayWin) act(h hit) {
+	switch h.action {
+	case "hide":
+		o.hide()
+		return
+	case "tab-buy":
+		o.m.sell = false
+	case "tab-sell":
+		o.m.sell = true
+	case "page":
+		o.page()
+	case "pick":
+		o.m.sel = h.arg
+		for _, d := range o.m.st.Deals {
+			if d.Key == h.arg {
+				o.m.copied = o.copyName(d.ID)
+			}
+		}
+	case "copy":
+		if o.copyName(h.arg) {
+			o.say("Скопировано: " + nameOf(h.arg))
+		}
+	case "buy":
+		if _, err := o.app.buy(h.arg); err != nil {
+			o.say(err.Error())
+		} else {
+			o.say("Записал. Когда продашь, отметь на странице")
+			o.m.sel, o.m.copied = "", false
+		}
+	case "drop":
+		o.app.mu.Lock()
+		o.app.hidden[h.arg] = true
+		o.app.bump()
+		o.app.mu.Unlock()
+		o.m.sel, o.m.copied = "", false
+	}
+	o.paint(true)
+}
+
+func (o *overlayWin) step(n int) {
+	if !o.shown {
+		return
+	}
+	if d := o.m.move(n); d != nil {
+		o.m.copied = o.copyName(d.ID)
+		o.paint(true)
+	}
+}
+
+func (o *overlayWin) tick() {
+	o.app.mu.Lock()
+	fresh, tabs, sound := o.app.fresh, len(o.app.subs), o.app.cfg.Sound
+	o.app.mu.Unlock()
+	// Вкладка пищит сама. Если её нет, пищим мы.
+	if fresh != o.fresh && o.on {
+		if tabs == 0 && sound && time.Since(o.beeped) > 15*time.Second {
+			o.beeped = time.Now()
+			call(user32, "MessageBeep", 0x40)
+		}
+		o.fresh = fresh
+	}
+	if !o.shown {
+		return
+	}
+	force := false
+	if o.m.note != "" && time.Since(o.noteAt) > 4*time.Second {
+		o.m.note, force = "", true
+	}
+	if !o.drag {
+		// Чаще раза в полторы секунды перерисовывать незачем.
+		if force || time.Since(o.drawn) > 1500*time.Millisecond {
+			o.paint(force)
+		}
+		o.raise()
+	}
+}
+
+func (o *overlayWin) proc(hwnd, msg, wp, lp uintptr) uintptr {
+	switch uint32(msg) {
+	case wmHotkey:
+		switch wp {
+		case hkToggle:
+			o.toggle()
+		case hkUp:
+			o.step(-1)
+		case hkDown:
+			o.step(1)
+		}
+		return 0
+	case wmTimer:
+		o.tick()
+		return 0
+	case wmMouseActivate:
+		return 3 // клик по окошку не сворачивает игру и не забирает у неё фокус
+	case wmLButtonDown:
+		call(user32, "SetCapture", hwnd)
+		if h := o.find(lp); h != nil {
+			o.press = h.action + h.arg
+			if h.action == "drag" {
+				o.drag = true
+				o.grab = point{int32(int16(lp)), int32(int16(lp >> 16))}
+			}
+		}
+		return 0
+	case wmMouseMove:
+		if o.drag {
+			var p point
+			call(user32, "GetCursorPos", uintptr(unsafe.Pointer(&p)))
+			o.x, o.y = p.x-o.grab.x, p.y-o.grab.y
+			o.keepOnScreen()
+			call(user32, "SetWindowPos", hwnd, 0, uintptr(o.x), uintptr(o.y), 0, 0, 0x1|0x4|0x10)
+		}
+		return 0
+	case wmLButtonUp:
+		press := o.press
+		drag := o.drag
+		o.press, o.drag = "", false
+		call(user32, "ReleaseCapture")
+		if drag {
+			o.app.mu.Lock()
+			c := o.app.cfg
+			c.OverlayX, c.OverlayY, c.OverlayMoved = int(o.x-o.mon.l), int(o.y-o.mon.t), true
+			o.app.save()
+			o.app.mu.Unlock()
+		} else if h := o.find(lp); h != nil && h.action+h.arg == press {
+			o.act(*h)
+		}
+		return 0
+	case wmCaptureLost:
+		o.drag = false
+		return 0
+	case wmMouseWheel:
+		if int16(wp>>16) > 0 {
+			o.step(-1)
+		} else {
+			o.step(1)
+		}
+		return 0
+	case wmTray:
+		switch uint32(lp) & 0xffff {
+		case wmLButtonUp:
+			o.page()
+		case wmRButtonUp:
+			o.menu()
+		}
+		return 0
+	case wmReload:
+		o.setup()
+		return 0
+	case wmDpiChanged, wmDisplayChange:
+		if o.shown {
+			o.hide()
+			o.show()
+		}
+		return 0
+	case wmClose:
+		o.hide()
+		if o.on {
+			o.tray(2, "")
+		}
+		call(user32, "UnregisterHotKey", hwnd, hkToggle)
+		call(user32, "DestroyWindow", hwnd)
+		return 0
+	case wmDestroy:
+		call(user32, "PostQuitMessage", 0)
+		return 0
+	case o.taskbarMsg:
+		if o.on && o.taskbarMsg != 0 {
+			o.tray(0, "") // проводник перезапустился, значок надо вернуть
+		}
+		return 0
+	}
+	return call(user32, "DefWindowProcW", hwnd, msg, wp, lp)
+}

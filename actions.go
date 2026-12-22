@@ -77,7 +77,7 @@ func (a *App) setConfig(set map[string]json.RawMessage) error {
 	c := *a.cfg
 	fields := map[string]any{"minPercent": &c.MinPercent, "minProfit": &c.MinProfit, "auto": &c.Auto, "either": &c.Either,
 		"fee": &c.Fee, "reserve": &c.Reserve, "days": &c.Days, "minSales": &c.MinSales, "off": &c.Off,
-		"paint": &c.Paint, "sound": &c.Sound, "paused": &c.Paused, "background": &c.Background, "copy": &c.Copy, "discordOn": &c.DiscordOn}
+		"paint": &c.Paint, "sound": &c.Sound, "paused": &c.Paused, "background": &c.Background, "copy": &c.Copy, "overlay": &c.Overlay, "overlayKey": &c.OverlayKey, "discordOn": &c.DiscordOn}
 	for k, raw := range set {
 		p, ok := fields[k]
 		if !ok || json.Unmarshal(raw, p) != nil {
@@ -110,6 +110,9 @@ func (a *App) setConfig(set map[string]json.RawMessage) error {
 	*a.cfg = c
 	a.save()
 	a.bump()
+	if a.over != nil {
+		a.over.reload()
+	}
 	return nil
 }
 

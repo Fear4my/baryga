@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -77,33 +78,40 @@ func (w *Wallet) mark() {
 }
 
 type Config struct {
-	Region     string             `json:"region"`
-	ClientID   string             `json:"clientId"`
-	Secret     string             `json:"secret"`
-	Webhook    string             `json:"webhook"`
-	DiscordOn  bool               `json:"discordOn"`
-	MinPercent float64            `json:"minPercent"`
-	MinProfit  int64              `json:"minProfit"`
-	Auto       bool               `json:"auto"`
-	Either     bool               `json:"either"` // хватит одного из двух порогов
-	Fee        float64            `json:"fee"`
-	Reserve    float64            `json:"reserve"`
-	Days       float64            `json:"days"`
-	MinSales   int                `json:"minSales"`
-	Off        []string           `json:"off"` // выключенные категории
-	Paint      string             `json:"paint"`
-	Sound      bool               `json:"sound"`
-	Paused     bool               `json:"paused"`
-	Background bool               `json:"background"` // работать без открытой вкладки
-	Copy       bool               `json:"copy"`       // копировать имя при выборе лота
-	Token      string             `json:"token"`      // пропуск для вкладки
-	Favs       []Fav              `json:"favs"`
-	Wallets    map[string]*Wallet `json:"wallets"`
+	Region     string   `json:"region"`
+	ClientID   string   `json:"clientId"`
+	Secret     string   `json:"secret"`
+	Webhook    string   `json:"webhook"`
+	DiscordOn  bool     `json:"discordOn"`
+	MinPercent float64  `json:"minPercent"`
+	MinProfit  int64    `json:"minProfit"`
+	Auto       bool     `json:"auto"`
+	Either     bool     `json:"either"` // хватит одного из двух порогов
+	Fee        float64  `json:"fee"`
+	Reserve    float64  `json:"reserve"`
+	Days       float64  `json:"days"`
+	MinSales   int      `json:"minSales"`
+	Off        []string `json:"off"` // выключенные категории
+	Paint      string   `json:"paint"`
+	Sound      bool     `json:"sound"`
+	Paused     bool     `json:"paused"`
+	Background bool     `json:"background"` // работать без открытой вкладки
+	Copy       bool     `json:"copy"`       // копировать имя при выборе лота
+	Token      string   `json:"token"`      // пропуск для вкладки
+	Overlay    bool     `json:"overlay"`    // окошко поверх игры и значок у часов
+	OverlayKey string   `json:"overlayKey"`
+	OverlayX   int      `json:"overlayX"`
+	OverlayY   int      `json:"overlayY"`
+	// OverlayMoved: человек сам передвинул окошко, ставим туда же
+	OverlayMoved bool               `json:"overlayMoved"`
+	TrayTold     bool               `json:"trayTold"` // про значок у часов уже рассказали
+	Favs         []Fav              `json:"favs"`
+	Wallets      map[string]*Wallet `json:"wallets"`
 }
 
 func defaultConfig() *Config {
 	return &Config{Region: "RU", MinPercent: 10, MinProfit: 5000, Auto: true, Fee: 5, Reserve: 10,
-		Days: 3, MinSales: 5, Paint: "green", Sound: true, DiscordOn: true, Copy: true, Wallets: map[string]*Wallet{}}
+		Days: 3, MinSales: 5, Paint: "green", Sound: true, DiscordOn: true, Copy: true, Overlay: true, OverlayKey: "Alt+B", Wallets: map[string]*Wallet{}}
 }
 
 func loadConfig(path string) *Config {
@@ -146,6 +154,9 @@ func (c *Config) clamp() {
 	case "RU", "EU", "NA", "SEA", "NEA":
 	default:
 		c.Region = "RU"
+	}
+	if !slices.Contains(overlayKeys, c.OverlayKey) {
+		c.OverlayKey = overlayKeys[0]
 	}
 	switch c.Paint {
 	case "green", "blue", "pink", "graphite":

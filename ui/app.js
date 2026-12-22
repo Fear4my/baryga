@@ -385,10 +385,14 @@ function setupHTML() {
     <div class="f"><label for="dy">Смотреть продажи за</label><input class="in" id="dy" data-n="days" value="${dec(c.days, 0)}"><span>дней, от 1 до 14</span></div>
     <div class="f"><label for="ms">Верить цене, если продаж хотя бы</label><input class="in" id="ms" data-n="minSales" value="${c.minSales}"></div></div></div>
   <div class="set"><h2>Где искать</h2><div class="body"><p class="dim">Чем меньше категорий, тем чаще я успеваю проверять остальные.</p><div class="cats">${Object.entries(CATS).map(([k, v]) => `<label class="tick"><input type="checkbox" data-cat="${k}"${c.off.includes(k) ? '' : ' checked'}><span>${v}</span></label>`).join('')}</div></div></div>
+  ${c.hasOverlay ? `<div class="set"><h2>Окошко поверх игры</h2><div class="body">
+    ${tick('overlay', c.overlay, 'Показывать лучшие лоты поверх Сталзоны по клавише')}
+    ${c.overlay ? `<div class="f"><label for="ok">Клавиша</label><select class="in" id="ok" data-ok>${c.overlayKeys.map(k => `<option${k === c.overlayKey ? ' selected' : ''}>${k}</option>`).join('')}</select></div>${c.overlayErr ? `<p class="err">${esc(c.overlayErr)}</p>` : ''}
+    <p class="dim">Игра должна идти в окне без рамок. Окошко можно перетащить за шапку, клик по лоту копирует его название. В саму игру программа не лезет.</p>` : ''}</div></div>` : ''}
   <div class="set"><h2>Как работать</h2><div class="body">
     ${tick('copy', c.copy, 'Копировать название, когда нажимаю на лот')}
-    ${tick('background', c.background, 'Искать дальше, даже если вкладка закрыта')}
-    <p class="dim">${c.background ? 'Вкладку можно закрыть, чтобы браузер не ел память: лоты будут приходить в Дискорд. Открыть снова: запусти Baryga.exe. Выключить совсем: кнопка в самом низу.' : 'Сейчас программа закрывается сама через полторы минуты после вкладки.'}</p></div></div>
+    ${c.hasOverlay && c.overlay ? `<p class="dim">Вкладку можно закрыть: Барыга продолжит искать, а её значок останется у часов. Нажми на него, чтобы вернуть страницу. Чтобы выключить совсем, нажми на значок правой кнопкой.</p></div></div>` : `${tick('background', c.background, 'Искать дальше, даже если вкладка закрыта')}
+    <p class="dim">${c.background ? 'Вкладку можно закрыть, чтобы браузер не ел память: лоты будут приходить в Дискорд. Открыть снова: запусти Baryga.exe. Выключить совсем: кнопка в самом низу.' : 'Сейчас программа закрывается сама через полторы минуты после вкладки.'}</p></div></div>`}
   <div class="set"><h2>Обновления</h2><div class="body"><p>Сейчас стоит версия ${esc(S.app)}.</p>${S.update.can ? `<div class="f"><button class="btn${S.update.found ? '' : ' sec'}" data-act="${S.update.found ? 'update' : 'check'}">${S.update.found ? 'Обновить до ' + esc(S.update.found) : 'Проверить обновления'}</button></div>` : ''}</div></div>
   <div class="set"><h2>Цвет стен</h2><div class="body"><div class="paints">${Object.entries(PAINTS).map(([k, [n, h]]) => `<button data-paint-set="${k}" aria-pressed="${c.paint === k}"><i style="--c:${h}"></i>${n}</button>`).join('')}</div></div></div>`;
 }
@@ -577,7 +581,8 @@ document.addEventListener('submit', e => {
 });
 document.addEventListener('change', e => {
   const t = e.target;
-  if (t.dataset.c) return cfg({ [t.dataset.c]: t.checked });
+  if (t.dataset.c) return cfg({ [t.dataset.c]: t.checked }).then(late);
+  if ('ok' in t.dataset) return cfg({ overlayKey: t.value }).then(late);
   if (t.dataset.cat) return cfg({ off: [...main.querySelectorAll('[data-cat]')].filter(x => !x.checked).map(x => x.dataset.cat) });
   if (t.dataset.n) {
     const v = parseMoney(t.value.replace('%', ''));
@@ -599,6 +604,8 @@ document.addEventListener('paste', e => {
   const k = parseKey(e.clipboardData.getData('text'));
   if (k.id && k.secret) { e.preventDefault(); $('#kid').value = k.id; $('#ksec').value = k.secret; }
 });
+// Занята ли клавиша, программа узнаёт чуть позже, поэтому перечитываем настройки.
+const late = () => setTimeout(async () => { await refresh(); if (view === 'setup' && !itemView && S.config.overlayErr) paintPage(); }, 500);
 const cashIn = $('#cashIn');
 async function saveCash() {
   const v = cashIn.value.trim() ? parseMoney(cashIn.value) : null;

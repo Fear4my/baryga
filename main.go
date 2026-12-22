@@ -8,6 +8,7 @@
 //	actions.go  кнопки: «Купил», «Продал», настройки
 //	server.go   отдаёт данные вкладке
 //	update.go   ставит новые версии
+//	overlay.go  окошко поверх игры
 //	ui/         сама страница: разметка, стили и поведение
 package main
 
@@ -53,7 +54,7 @@ func logf(f string, args ...any) {
 }
 
 // appVersion при выпуске подставляется из номера версии на GitHub.
-var appVersion = "1.4"
+var appVersion = "1.5"
 
 type instance struct {
 	Host  string `json:"host"`
@@ -181,6 +182,11 @@ func main() {
 	logf("запуск %s на %s", appVersion, host)
 	go app.watchUpdates()
 
+	over := startOverlay(app, func() { openTab(url) })
+	app.mu.Lock()
+	app.over = over
+	app.mu.Unlock()
+
 	var closed <-chan struct{}
 	switch {
 	case *noWindow:
@@ -195,6 +201,9 @@ func main() {
 		}
 	}
 	next := app.waitClose(closed, *window, *noWindow)
+	if over != nil {
+		over.close()
+	}
 	os.Remove(instFile)
 	srv.Close()
 	logf("выход")
@@ -238,7 +247,7 @@ func (a *App) waitClose(closed <-chan struct{}, window, forever bool) string {
 		case <-time.After(time.Second):
 		}
 		a.mu.Lock()
-		open, seen, last, stay := len(a.subs) > 0, a.seenSub, a.lastSub, a.cfg.Background
+		open, seen, last, stay := len(a.subs) > 0, a.seenSub, a.lastSub, a.cfg.Background || a.over != nil && a.cfg.Overlay
 		a.mu.Unlock()
 		if open || forever || (stay && !window) {
 			continue

@@ -58,6 +58,7 @@ type App struct {
 	cancel   context.CancelFunc
 	itemTTL  map[string]*itemPage
 	up       updater
+	over     overlayer   // окошко поверх игры, nil если его нет
 	quit     chan string // сюда приходит просьба закрыться; непустая строка это что запустить вместо себя
 }
 

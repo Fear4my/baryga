@@ -1,0 +1,437 @@
+package main
+
+import (
+	"fmt"
+	"image"
+	"image/color"
+	"math"
+	"strconv"
+	"strings"
+)
+
+// Окошко поверх игры. Здесь только то, что на нём нарисовано; как оно
+// появляется поверх других окон, написано в overlay_windows.go.
+
+type theme struct{ wall, deep, pick, line, text, dim, lime, ink, inkdim, paper, cash, bad color.RGBA }
+
+var themes = map[string]theme{
+	"green":    {rgb("#1c4744"), rgb("#133432"), rgb("#2d625c"), rgb("#346860"), rgb("#edf2ea"), rgb("#a9c8be"), rgb("#d3dcd2"), rgb("#142b2a"), rgb("#4b625d"), rgb("#eef1ec"), rgb("#ffd24a"), rgb("#ff9d85")},
+	"blue":     {rgb("#24476a"), rgb("#19344f"), rgb("#36628d"), rgb("#40698f"), rgb("#edf2ea"), rgb("#b3cbe2"), rgb("#d4dbe0"), rgb("#15273a"), rgb("#4c5e70"), rgb("#eef1ec"), rgb("#ffd24a"), rgb("#ff9d85")},
+	"pink":     {rgb("#863f64"), rgb("#672c4b"), rgb("#a65880"), rgb("#ab6488"), rgb("#fbf3f6"), rgb("#f0c9dc"), rgb("#eedde4"), rgb("#3d1a2c"), rgb("#75505f"), rgb("#f8eff3"), rgb("#ffd24a"), rgb("#ffc2b3")},
+	"graphite": {rgb("#363b40"), rgb("#272b2f"), rgb("#4d555c"), rgb("#555d64"), rgb("#edf2ea"), rgb("#bcc5cb"), rgb("#d5d8da"), rgb("#1f2326"), rgb("#565e64"), rgb("#eef1ec"), rgb("#ffd24a"), rgb("#ff9d85")},
+}
+
+var rankColors = map[string]color.RGBA{"default": rgb("#aebbb4"), "newbie": rgb("#76c663"), "stalker": rgb("#5fa9ef"),
+	"veteran": rgb("#cf78e6"), "master": rgb("#ef6262"), "legend": rgb("#f6c945")}
+var qualityRank = []string{"default", "newbie", "stalker", "veteran", "master", "legend", "legend"}
+
+func rankOf(id string, q int) color.RGBA {
+	it := itemByID[id]
+	r := "default"
+	if it != nil {
+		r = it.Rank
+		if it.Cat == "art" && q >= 0 && q < len(qualityRank) {
+			r = qualityRank[q]
+		}
+	}
+	if c, ok := rankColors[r]; ok {
+		return c
+	}
+	return rankColors["default"]
+}
+
+type overlayModel struct {
+	st     stateView
+	key    string // клавиша, которой окошко вызывают
+	sell   bool   // открыта вкладка «Продать»
+	sel    string // выбранный лот
+	top    int    // с какой строки показываем
+	copied bool
+	note   string // короткое сообщение внизу
+}
+
+// overlayer это окошко, каким его видит остальная программа.
+type overlayer interface {
+	reload()         // настройки поменялись
+	problem() string // например, клавиша занята
+	close()
+}
+
+// Клавиши на выбор. Для своих сочетаний список можно дополнить.
+var overlayKeys = []string{"Alt+B", "Alt+Q", "Alt+Z", "F6", "F7", "F8", "F9", "F10", "Insert"}
+
+type hit struct {
+	r           image.Rectangle
+	action, arg string
+}
+
+const (
+	overW    = 430
+	overRows = 6
+)
+
+// buyable это лоты по карману, лучшие сверху.
+func (m *overlayModel) buyable() []Deal {
+	var out []Deal
+	for _, d := range m.st.Deals {
+		if d.Afford {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func (m *overlayModel) index(ds []Deal) int {
+	for i, d := range ds {
+		if d.Key == m.sel {
+			return i
+		}
+	}
+	return -1
+}
+
+// move листает лоты клавишами. Возвращает выбранный.
+func (m *overlayModel) move(step int) *Deal {
+	ds := m.buyable()
+	if m.sell || len(ds) == 0 {
+		return nil
+	}
+	i := m.index(ds)
+	if i < 0 {
+		i = 0
+	} else {
+		i = min(max(i+step, 0), len(ds)-1)
+	}
+	m.sel, m.copied = ds[i].Key, false
+	return &ds[i]
+}
+
+func num(n int64) string { return strings.TrimSuffix(money(n), "\u00a0₽") }
+
+func short(n int64) string {
+	a := math.Abs(float64(n))
+	f := func(v float64, d int) string {
+		s := strconv.FormatFloat(v, 'f', d, 64)
+		if strings.Contains(s, ".") {
+			s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
+		}
+		return strings.Replace(s, ".", ",", 1)
+	}
+	switch {
+	case a >= 1e9:
+		return f(float64(n)/1e9, 2) + "\u00a0млрд"
+	case a >= 1e7:
+		return f(float64(n)/1e6, 1) + "\u00a0млн"
+	case a >= 1e6:
+		return f(float64(n)/1e6, 2) + "\u00a0млн"
+	}
+	return num(n)
+}
+
+func subLine(id string, q, p, amount int) string {
+	it := itemByID[id]
+	v := Variant{Q: -1, P: int16(p)}
+	if it != nil && it.Cat == "art" {
+		v.Q = int16(q)
+	}
+	s := v.label()
+	if amount > 1 {
+		if s != "" {
+			s += ", "
+		}
+		s += num(int64(amount)) + " шт."
+	}
+	return s
+}
+
+func nameOf(id string) string {
+	if it := itemByID[id]; it != nil {
+		return it.Name
+	}
+	return id
+}
+
+func upFirst(s string) string {
+	r := []rune(s)
+	if len(r) == 0 {
+		return s
+	}
+	return strings.ToUpper(string(r[:1])) + string(r[1:])
+}
+
+// drawOverlay рисует окошко целиком и говорит, где какие кнопки.
+func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
+	t, ok := themes[fmt.Sprint(m.st.Config["paint"])]
+	if !ok {
+		t = themes["green"]
+	}
+	const head, tabs, rowH, foot, detail = 54.0, 44.0, 56.0, 36.0, 158.0
+	ds := m.buyable()
+	idx := m.index(ds)
+	if idx < 0 && len(ds) > 0 {
+		idx, m.sel = 0, ds[0].Key
+	}
+	// Выбранная строка всегда на виду.
+	m.top = min(max(m.top, idx-overRows+1, 0), max(idx, 0), max(len(ds)-overRows, 0))
+	shown := ds[min(m.top, len(ds)):]
+	if len(shown) > overRows {
+		shown = shown[:overRows]
+	}
+	hold := m.st.Wallet.Hold
+	if len(hold) > overRows+2 {
+		hold = hold[:overRows+2]
+	}
+
+	h := head + tabs + foot
+	switch {
+	case m.sell:
+		h += math.Max(rowH*float64(len(hold)), 96) + 6
+	case len(ds) == 0:
+		h += 120
+	default:
+		h += rowH*float64(len(shown)) + detail
+	}
+	c := newCanvas(overW, int(h), scale)
+	var hits []hit
+	zone := func(x, y, w, h float64, action, arg string) {
+		hits = append(hits, hit{image.Rect(int(x*scale), int(y*scale), int((x+w)*scale), int((y+h)*scale)), action, arg})
+	}
+
+	c.box(0, 0, overW, h, 9, t.deep)
+	c.box(1, 1, overW-2, h-2, 8, t.wall)
+
+	// Шапка: побелка с филёнкой, как на странице.
+	c.box(1, 1, overW-2, head-1, 8, t.lime)
+	c.box(1, head-12, overW-2, 12, 0, t.lime)
+	c.box(1, head-8, overW-2, 2, 0, t.wall)
+	c.text(16, 34, "Барыга", "tight", 27, t.ink)
+	if m.st.Demo {
+		c.text(94, 33, "демо, цены выдуманы", "text", 14, t.inkdim)
+	}
+	x := float64(overW - 48)
+	if m.st.Wallet.Known {
+		w := c.right(x, 33, num(m.st.Wallet.Balance), "tight", 25, t.ink)
+		if !m.st.Demo {
+			c.right(x-w-9, 32, "в кармане", "text", 14, t.inkdim)
+		}
+	}
+	c.text(overW-31, 33, "×", "text", 26, t.inkdim)
+	zone(0, 0, overW-44, head, "drag", "")
+	zone(overW-44, 0, 44, head-6, "hide", "")
+
+	// Вкладки
+	x = 14
+	y := head + 8
+	tab := func(s string, on bool, action string) {
+		w := c.width(s, "bold", 15.5) + 24
+		col := t.dim
+		if on {
+			c.box(x, y, w, 30, 4, t.pick)
+			col = t.text
+		}
+		c.text(x+12, y+20, s, "bold", 15.5, col)
+		zone(x, y, w, 30, action, "")
+		x += w + 4
+	}
+	tab("Купить", !m.sell, "tab-buy")
+	s := "Продать"
+	if n := len(m.st.Wallet.Hold); n > 0 {
+		s += " " + itoa(int64(n))
+	}
+	tab(s, m.sell, "tab-sell")
+	c.right(overW-16, y+20, fmt.Sprintf("проверено %d из %d", m.st.Scanned, m.st.Total), "text", 13, t.dim)
+
+	y = head + tabs
+	line := func(y float64) { c.box(14, y, overW-28, 1, 0, t.line) }
+	slot := func(y float64, id string, q int) {
+		c.box(14, y+7, 42, 42, 4, t.deep)
+		c.box(14, y+46, 42, 3, 1.5, rankOf(id, q))
+		c.icon(16, y+8, 37, id)
+	}
+	switch {
+	case m.sell && len(hold) == 0:
+		c.text(16, y+38, "Сейчас продавать нечего.", "bold", 17, t.text)
+		c.text(16, y+62, "Нажми «Купил» у лота, и он появится здесь", "text", 14.5, t.dim)
+		c.text(16, y+81, "с ценой, за которую его выставить.", "text", 14.5, t.dim)
+	case m.sell:
+		for i, p := range hold {
+			if i > 0 {
+				line(y)
+			}
+			slot(y, p.ID, p.Q)
+			total := p.NowUnit * int64(p.Amount)
+			gain := p.NowNet - p.Buy
+			a := c.right(overW-16, y+27, num(total), "tight", 23, t.cash)
+			col := t.dim
+			g := "чистыми +" + short(gain)
+			if gain < 0 {
+				g, col = "в минус "+strings.TrimPrefix(short(gain), "−"), t.bad
+			}
+			b := c.right(overW-16, y+44, g, "text", 13.5, col)
+			room := overW - 16 - 68 - math.Max(a, b) - 12
+			c.text(68, y+26, c.fit(nameOf(p.ID), "bold", 16, room), "bold", 16, t.text)
+			sub := subLine(p.ID, p.Q, p.P, p.Amount)
+			if sub != "" {
+				sub += ", "
+			}
+			c.text(68, y+44, c.fit(sub+"взял за "+short(p.Buy), "text", 14, room), "text", 14, t.dim)
+			zone(1, y, overW-2, rowH, "copy", p.ID)
+			y += rowH
+		}
+	case len(ds) == 0:
+		a, b1, b2 := "Ищу, что тебе по карману", "Как только найду, лот появится здесь.", ""
+		if !m.st.Wallet.Known {
+			a, b1 = "Сколько у тебя денег?", "Впиши баланс на странице Барыги,"
+			b2 = "и я отберу лоты по карману."
+		} else if m.st.Problem != "" {
+			a, b1, b2 = "Аукцион не отвечает", "Загляни на страницу Барыги,", "там написано, что случилось."
+		} else {
+			var near *Deal
+			for i, d := range m.st.Deals {
+				if near == nil || d.Buy < near.Buy {
+					near = &m.st.Deals[i]
+				}
+			}
+			if near != nil {
+				b1 = c.fit("Ближе всего: "+nameOf(near.ID), "text", 14.5, overW-32)
+				b2 = "за " + num(near.Buy) + ", не хватает " + num(near.Buy-m.st.Spend)
+			}
+		}
+		c.text(16, y+40, a, "bold", 18, t.text)
+		c.text(16, y+66, b1, "text", 14.5, t.dim)
+		c.text(16, y+86, b2, "text", 14.5, t.dim)
+	default:
+		for i, d := range shown {
+			on := d.Key == m.sel
+			if on {
+				c.box(6, y+1, overW-12, rowH+detail-6, 6, t.pick)
+			} else if i > 0 && shown[i-1].Key != m.sel {
+				line(y)
+			}
+			slot(y, d.ID, d.Q)
+			a := c.right(overW-16, y+27, "+"+short(d.Profit), "tight", 24, t.cash)
+			dim := t.dim
+			if on {
+				dim = t.text
+			}
+			b := c.right(overW-16, y+44, "за "+short(d.Buy), "text", 14, dim)
+			room := overW - 16 - 68 - math.Max(a, b) - 12
+			c.text(68, y+26, c.fit(nameOf(d.ID), "bold", 16, room), "bold", 16, t.text)
+			sub := subLine(d.ID, d.Q, d.P, d.Amount)
+			if sub == "" {
+				sub = "лот ещё " + leftText(d.Ends-m.st.Now)
+			}
+			c.text(68, y+44, c.fit(sub, "text", 14, room), "text", 14, dim)
+			zone(6, y, overW-12, rowH, "pick", d.Key)
+			y += rowH
+			if on {
+				m.detail(c, t, d, y, zone)
+				y += detail
+			}
+		}
+	}
+
+	// Подвал
+	y = h - foot
+	c.box(1, y, overW-2, foot-1, 8, t.deep)
+	c.box(1, y, overW-2, 12, 0, t.deep)
+	if m.note != "" {
+		c.text(16, y+23, c.fit(m.note, "bold", 14, overW-32), "bold", 14, t.text)
+	} else {
+		mod := ""
+		if i := strings.LastIndex(m.key, "+"); i > 0 {
+			mod = m.key[:i+1]
+		} else {
+			mod = "Alt+"
+		}
+		c.text(16, y+23, m.key+" спрятать, "+mod+"↑↓ листать", "text", 13.5, t.dim)
+		w := c.width("Открыть страницу", "bold", 13.5)
+		c.text(overW-16-w, y+23, "Открыть страницу", "bold", 13.5, t.text)
+		c.box(overW-16-w, y+26, w, 1, 0, t.dim)
+		zone(overW-24-w, y, w+24, foot, "page", "")
+	}
+	return c.img, hits
+}
+
+func leftText(ms int64) string {
+	m := max(ms/60000, 0)
+	if m < 60 {
+		return itoa(m) + " мин"
+	}
+	return itoa(m/60) + " ч"
+}
+
+// detail это чек под выбранным лотом: что выбрать в поиске и сколько выйдет.
+func (m *overlayModel) detail(c *canvas, t theme, d Deal, y float64, zone func(x, y, w, h float64, action, arg string)) {
+	const x, w = 14.0, overW - 28.0
+	c.box(x, y+1, w, 144, 4, t.paper)
+	tip := "Нажми на лот, название скопируется."
+	if m.copied {
+		tip = "Название скопировано, вставь в поиск."
+	}
+	it := itemByID[d.ID]
+	var chips []struct {
+		s   string
+		col color.RGBA
+	}
+	add := func(s string, col color.RGBA) {
+		chips = append(chips, struct {
+			s   string
+			col color.RGBA
+		}{s, col})
+	}
+	if it != nil && it.Cat == "art" && d.Q >= 0 && d.Q < len(qualityNames) {
+		add(upFirst(qualityNames[d.Q]), rankOf(d.ID, d.Q))
+	}
+	if d.P > 0 {
+		add("+"+itoa(int64(d.P)), rgb("#c3cdc6"))
+	}
+	cw := 0.0
+	for _, ch := range chips {
+		cw += c.width(ch.s, "bold", 15) + 18 + 6
+	}
+	if len(chips) > 0 && m.copied {
+		tip = "Скопировано. Выбери:"
+	} else if len(chips) > 0 {
+		tip = "В поиске выбери:"
+	}
+	c.text(x+12, y+25, c.fit(tip, "text", 14.5, w-24-cw), "text", 14.5, t.ink)
+	cx := x + w - 12 - cw + 6
+	for _, ch := range chips {
+		bw := c.width(ch.s, "bold", 15) + 18
+		c.box(cx, y+9, bw, 24, 3, ch.col)
+		c.text(cx+9, y+26, ch.s, "bold", 15, rgb("#14201f"))
+		cx += bw + 6
+	}
+	row := func(y float64, a, b string) {
+		aw := c.text(x+12, y, a, "text", 15, t.ink)
+		bw := c.right(x+w-12, y, b, "bold", 15.5, t.ink)
+		for px := x + 12 + aw + 6; px < x+w-12-bw-6; px += 4 {
+			c.box(px, y-3, 1.6, 1.6, 0.8, t.inkdim)
+		}
+	}
+	buy, sell := "Цена выкупа", "Выставь за"
+	unit := ""
+	if d.Amount > 1 {
+		unit = ", по " + num(d.SellUnit)
+	}
+	row(y+53, buy, num(d.Buy))
+	row(y+75, sell+unit, num(d.SellTotal))
+	c.box(x+12, y+84, w-24, 1.5, 0, t.ink)
+	c.text(x+12, y+107, "Чистыми", "bold", 15.5, t.ink)
+	c.right(x+w-12, y+110, "+"+num(d.Profit), "tight", 28, t.ink)
+	if d.Rough {
+		c.text(x+82, y+107, "оценка грубая", "text", 13.5, t.inkdim)
+	}
+	btn := func(bx, bw float64, s, action string, full bool) {
+		col, tc := t.ink, t.paper
+		if !full {
+			col, tc = t.lime, t.ink
+		}
+		c.box(bx, y+118, bw, 22, 3, col)
+		c.text(bx+(bw-c.width(s, "bold", 14))/2, y+134, s, "bold", 14, tc)
+		zone(bx, y+114, bw, 30, action, d.Key)
+	}
+	btn(x+12, 180, "Купил", "buy", true)
+	btn(x+12+188, w-24-188, "Скрыть лот", "drop", false)
+}

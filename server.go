@@ -163,7 +163,11 @@ func (a *App) view() stateView {
 	v.Config = map[string]any{"region": c.Region, "clientId": c.ClientID, "hasSecret": c.Secret != "",
 		"hasWebhook": c.Webhook != "", "discordOn": c.DiscordOn, "minPercent": c.MinPercent, "minProfit": c.MinProfit,
 		"auto": c.Auto, "either": c.Either, "fee": c.Fee, "reserve": c.Reserve, "days": c.Days, "minSales": c.MinSales,
-		"off": append([]string{}, c.Off...), "paint": c.Paint, "sound": c.Sound, "paused": c.Paused, "background": c.Background, "copy": c.Copy}
+		"off": append([]string{}, c.Off...), "paint": c.Paint, "sound": c.Sound, "paused": c.Paused, "background": c.Background, "copy": c.Copy,
+		"hasOverlay": a.over != nil, "overlay": c.Overlay, "overlayKey": c.OverlayKey, "overlayKeys": overlayKeys, "overlayErr": ""}
+	if a.over != nil {
+		v.Config["overlayErr"] = a.over.problem()
+	}
 	return v
 }
 
