@@ -37,6 +37,9 @@ type stateView struct {
 	MinP    int64          `json:"minProfitNow"`
 	Spend   int64          `json:"spendable"`
 	Deals   []Deal         `json:"deals"`
+	Sharps  []Deal         `json:"sharps"`
+	FarmUp  []farmTip      `json:"farmUp"`
+	FarmAll []farmPrice    `json:"farmAll"`
 	Wallet  walletView     `json:"wallet"`
 	Favs    []favView      `json:"favs"`
 	Alerts  []alert        `json:"alerts"`
@@ -85,7 +88,7 @@ func (a *App) view() stateView {
 	w := a.wallet()
 	v := stateView{App: appVersion, Version: a.version, Demo: a.market.Demo(), NetErr: a.netErr, HookErr: a.hookErr,
 		LastID: a.lastID, LastAt: a.lastAt.UnixMilli(), Fresh: a.fresh, Fats: a.fats, FatP: a.fatProfit(), MinP: a.minProfit(),
-		Spend: a.spendable(), Now: now.UnixMilli(), Update: a.up.view(), Deals: []Deal{}, Favs: []favView{}, Alerts: append([]alert{}, a.alerts...), Blurry: a.blurryAt}
+		Spend: a.spendable(), Now: now.UnixMilli(), Update: a.up.view(), Deals: []Deal{}, Sharps: []Deal{}, FarmUp: a.farmNews(now), FarmAll: a.farmPrices(farmList), Favs: []favView{}, Alerts: append([]alert{}, a.alerts...), Blurry: a.blurryAt}
 	switch {
 	case errors.Is(a.fatal, errKey):
 		v.Problem = "key"
@@ -100,7 +103,7 @@ func (a *App) view() stateView {
 	held := a.held()
 	for _, id := range a.order {
 		s := a.st[id]
-		if a.skip(id) && !held[id] && !a.isFav(id) {
+		if a.skip(id) && !held[id] && !a.farmed(id) && !a.isFav(id) {
 			continue
 		}
 		v.Total++
@@ -114,6 +117,12 @@ func (a *App) view() stateView {
 			d.Afford = !w.Known || d.Buy <= v.Spend
 			d.Fat = a.fat(d)
 			all = append(all, d)
+		}
+		for _, d := range s.sharps {
+			if !a.hidden[d.Key] && d.Ends-now.UnixMilli() > 60000 && a.wantedSharp(d) {
+				d.Afford = !w.Known || d.Buy+d.Cost <= v.Spend
+				v.Sharps = append(v.Sharps, d)
+			}
 		}
 	}
 	if w.Known {
@@ -145,6 +154,15 @@ func (a *App) view() stateView {
 		all = all[:400]
 	}
 	v.Deals = append(v.Deals, all...)
+	sort.SliceStable(v.Sharps, func(i, j int) bool {
+		if v.Sharps[i].Afford != v.Sharps[j].Afford {
+			return v.Sharps[i].Afford
+		}
+		return score(v.Sharps[i]) > score(v.Sharps[j])
+	})
+	if len(v.Sharps) > 200 {
+		v.Sharps = v.Sharps[:200]
+	}
 
 	wv := walletView{Known: w.Known, Seen: w.Seen, Balance: w.Balance, Invested: w.invested(), Earned: w.earned(),
 		Hold: []holding{}, Sold: []holding{}, Capital: append([]Point{}, w.Capital...)}
@@ -162,7 +180,7 @@ func (a *App) view() stateView {
 			h.NowUnit = u
 		}
 		h.TellAt = p.threshold()
-		h.NowNet = netOf(h.NowUnit*int64(p.Amount), a.cfg.Fee)
+		h.NowNet = netOf(h.NowUnit*int64(p.Amount), a.cfg.Fee) - p.Extra
 		wv.Hold = append(wv.Hold, h)
 	}
 	v.Wallet = wv
@@ -175,7 +193,7 @@ func (a *App) view() stateView {
 		"hasWebhook": c.Webhook != "", "discordOn": c.DiscordOn, "minPercent": c.MinPercent, "minProfit": c.MinProfit,
 		"auto": c.Auto, "either": c.Either, "fee": c.Fee, "reserve": c.Reserve, "days": c.Days, "minSales": c.MinSales,
 		"off": append([]string{}, c.Off...), "gearRanks": append([]string{}, c.GearRanks...), "artRanks": append([]string{}, c.ArtRanks...), "banned": append([]string{}, c.Banned...), "paint": c.Paint, "sound": c.Sound, "fatOn": c.FatOn, "fatPercent": c.FatPercent, "fatProfit": c.FatProfit, "fatSound": c.FatSound, "paused": c.Paused, "background": c.Background, "copy": c.Copy,
-		"hasOverlay": a.over != nil, "overlay": c.Overlay, "overlayKey": c.OverlayKey, "overlayZoom": c.OverlayZoom, "overlayKeys": overlayKeys, "readMoney": c.ReadMoney, "overlayErr": ""}
+		"hasOverlay": a.over != nil, "sharpOn": c.SharpOn, "sharpTo": c.SharpTo, "sharpCost": c.SharpCost, "farmOn": c.FarmOn, "farm": append([]string{}, c.Farm...), "farmList": farmList, "stashOn": c.StashOn, "stashList": stashList, "farmPercent": c.FarmPercent, "overlay": c.Overlay, "overlayKey": c.OverlayKey, "overlayZoom": c.OverlayZoom, "overlayKeys": overlayKeys, "readMoney": c.ReadMoney, "overlayErr": ""}
 	if a.over != nil {
 		v.Config["overlayErr"] = a.over.problem()
 	}
@@ -508,6 +526,8 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		msg, err = a.own(in.ID, in.Q, in.P, in.N, in.Price, in.Goal)
 	case "goal":
 		err = a.setGoal(in.N, in.Goal)
+	case "farmhide":
+		a.hideFarm(in.On)
 	case "ban":
 		err = a.ban(in.ID, in.On)
 	case "fav":

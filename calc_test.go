@@ -404,8 +404,10 @@ func TestOverlayDrawsEveryState(t *testing.T) {
 	for name, m := range map[string]*overlayModel{
 		"пусто":   {st: stateView{}, key: "F8"},
 		"нищий":   {st: stateView{Deals: []Deal{{ID: "нет такого", Buy: 5}}, Wallet: walletView{Known: true}}, key: "F8"},
+		"заточка": {st: stateView{Sharps: []Deal{{Key: "z", ID: "9nd0", Q: 2, Buy: 5, To: 15, Afford: true}}, FarmUp: []farmTip{{Stash: true}}}, key: "Alt+B", tab: tabSharp},
+		"фарм":    {st: stateView{FarmUp: []farmTip{{farmPrice: farmPrice{ID: "gn975", Now: 1234567890, Percent: 120}}}}, key: "Alt+B"},
 		"лоты":    {st: stateView{Deals: many}, key: "Alt+B", sel: "15", copied: true},
-		"продажа": {st: stateView{Wallet: walletView{Hold: []holding{{Purchase: Purchase{ID: "9nd0", Q: 9, P: 5, Amount: 0, Buy: 100}, NowNet: 5}}}}, sell: true, key: "Alt+B"},
+		"продажа": {st: stateView{Wallet: walletView{Hold: []holding{{Purchase: Purchase{ID: "9nd0", Q: 9, P: 5, Amount: 0, Buy: 100}, NowNet: 5}}}}, tab: tabSell, key: "Alt+B"},
 	} {
 		for _, s := range []float64{1, 1.25, 2} {
 			img, hits := drawOverlay(m, s)

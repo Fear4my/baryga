@@ -205,6 +205,12 @@ type Deal struct {
 	Afford    bool    `json:"afford"`
 	Plan      bool    `json:"plan"`
 	Fat       bool    `json:"fat"` // очень выгодный: и в процентах, и в рублях
+
+	// Для заточки: до скольки точить, сколько это стоит и по скольким чужим
+	// лотам взята цена, если продаж не нашлось.
+	To     int   `json:"to"`
+	Cost   int64 `json:"cost"`
+	ByLots int   `json:"byLots"`
 }
 
 // makeDeal считает прибыль: продажа минус комиссия минус покупка.
@@ -239,13 +245,17 @@ func findDeals(id string, lots []Lot, sales []Sale, o quoteOpts, feePct float64)
 		if d.Profit <= 0 || d.Percent < 1 {
 			continue
 		}
-		k := strings.Join([]string{id, itoa(int64(l.V.Q)), itoa(int64(l.V.P)), itoa(int64(l.Amount)),
-			itoa(l.Buyout), itoa(int64(l.End) / 1000)}, "_")
+		k := lotKey(id, l)
 		seen[k]++
 		d.Key = k + "_" + itoa(int64(seen[k]))
 		out = append(out, d)
 	}
 	return out
+}
+
+func lotKey(id string, l Lot) string {
+	return strings.Join([]string{id, itoa(int64(l.V.Q)), itoa(int64(l.V.P)), itoa(int64(l.Amount)),
+		itoa(l.Buyout), itoa(int64(l.End) / 1000)}, "_")
 }
 
 // score показывает, насколько сделка хороша для роста: прибыль важна,

@@ -34,8 +34,10 @@ type Purchase struct {
 	Fee      float64 `json:"fee"`
 	DealKey  string  `json:"dealKey"`
 	FromCash bool    `json:"fromCash"`
-	Goal     int64   `json:"goal"` // цена за весь лот, о которой просил сказать; 0 значит «реши сам»
-	Told     int64   `json:"told"` // о какой цене уже сказали
+	To       int     `json:"to"`    // до скольки заточит перед продажей, 0 если продаст как есть
+	Extra    int64   `json:"extra"` // сколько уйдёт на заточку
+	Goal     int64   `json:"goal"`  // цена за весь лот, о которой просил сказать; 0 значит «реши сам»
+	Told     int64   `json:"told"`  // о какой цене уже сказали
 }
 
 // threshold это цена за весь лот, на которой пора дать знать: своя, если её
@@ -95,38 +97,46 @@ func (w *Wallet) mark() {
 }
 
 type Config struct {
-	Region      string   `json:"region"`
-	ClientID    string   `json:"clientId"`
-	Secret      string   `json:"secret"`
-	Webhook     string   `json:"webhook"`
-	DiscordOn   bool     `json:"discordOn"`
-	MinPercent  float64  `json:"minPercent"`
-	MinProfit   int64    `json:"minProfit"`
-	Auto        bool     `json:"auto"`
-	Either      bool     `json:"either"` // хватит одного из двух порогов
-	Fee         float64  `json:"fee"`
-	Reserve     float64  `json:"reserve"`
-	Days        float64  `json:"days"`
-	MinSales    int      `json:"minSales"`
-	Off         []string `json:"off"`       // выключенные категории
-	GearRanks   []string `json:"gearRanks"` // какой редкости показывать снаряжение
-	ArtRanks    []string `json:"artRanks"`  // какой редкости показывать артефакты
-	Banned      []string `json:"banned"`    // предметы, которые больше не показывать
-	Paint       string   `json:"paint"`
-	Sound       bool     `json:"sound"`
-	FatOn       bool     `json:"fatOn"`      // отдельно сообщать о жирных лотах
-	FatPercent  float64  `json:"fatPercent"` // от скольких процентов лот жирный
-	FatProfit   int64    `json:"fatProfit"`  // и от скольких рублей, 0 значит «под мой баланс»
-	FatSound    string   `json:"fatSound"`
-	Paused      bool     `json:"paused"`
-	Background  bool     `json:"background"` // работать без открытой вкладки
-	Copy        bool     `json:"copy"`       // копировать имя при выборе лота
-	Token       string   `json:"token"`      // пропуск для вкладки
-	Overlay     bool     `json:"overlay"`    // окошко поверх игры и значок у часов
-	OverlayKey  string   `json:"overlayKey"`
-	OverlayX    int      `json:"overlayX"`
-	OverlayY    int      `json:"overlayY"`
-	OverlayZoom int      `json:"overlayZoom"` // размер окошка в процентах
+	Region      string           `json:"region"`
+	ClientID    string           `json:"clientId"`
+	Secret      string           `json:"secret"`
+	Webhook     string           `json:"webhook"`
+	DiscordOn   bool             `json:"discordOn"`
+	MinPercent  float64          `json:"minPercent"`
+	MinProfit   int64            `json:"minProfit"`
+	Auto        bool             `json:"auto"`
+	Either      bool             `json:"either"` // хватит одного из двух порогов
+	Fee         float64          `json:"fee"`
+	Reserve     float64          `json:"reserve"`
+	Days        float64          `json:"days"`
+	MinSales    int              `json:"minSales"`
+	Off         []string         `json:"off"`       // выключенные категории
+	GearRanks   []string         `json:"gearRanks"` // какой редкости показывать снаряжение
+	ArtRanks    []string         `json:"artRanks"`  // какой редкости показывать артефакты
+	Banned      []string         `json:"banned"`    // предметы, которые больше не показывать
+	Paint       string           `json:"paint"`
+	Sound       bool             `json:"sound"`
+	FatOn       bool             `json:"fatOn"`      // отдельно сообщать о жирных лотах
+	FatPercent  float64          `json:"fatPercent"` // от скольких процентов лот жирный
+	FatProfit   int64            `json:"fatProfit"`  // и от скольких рублей, 0 значит «под мой баланс»
+	FatSound    string           `json:"fatSound"`
+	SharpOn     bool             `json:"sharpOn"` // искать артефакты под заточку
+	SharpTo     int              `json:"sharpTo"`
+	SharpCost   int64            `json:"sharpCost"` // во сколько обходится заточка одного
+	FarmOn      bool             `json:"farmOn"`    // подсказывать, что сейчас выгодно фармить
+	Farm        []string         `json:"farm"`
+	FarmPercent float64          `json:"farmPercent"`
+	StashOn     bool             `json:"stashOn"`  // подсказывать про тайники
+	FarmHide    map[string]int64 `json:"farmHide"` // закрыто крестиком до этого времени
+	Paused      bool             `json:"paused"`
+	Background  bool             `json:"background"` // работать без открытой вкладки
+	Copy        bool             `json:"copy"`       // копировать имя при выборе лота
+	Token       string           `json:"token"`      // пропуск для вкладки
+	Overlay     bool             `json:"overlay"`    // окошко поверх игры и значок у часов
+	OverlayKey  string           `json:"overlayKey"`
+	OverlayX    int              `json:"overlayX"`
+	OverlayY    int              `json:"overlayY"`
+	OverlayZoom int              `json:"overlayZoom"` // размер окошка в процентах
 	// OverlayMoved: человек сам передвинул окошко, ставим туда же
 	OverlayMoved bool `json:"overlayMoved"`
 	TrayTold     bool `json:"trayTold"` // про значок у часов уже рассказали
@@ -140,7 +150,8 @@ type Config struct {
 
 func defaultConfig() *Config {
 	return &Config{Region: "RU", MinPercent: 10, MinProfit: 5000, Auto: true, Fee: 5, Reserve: 10,
-		Days: 3, MinSales: 5, Paint: "green", Sound: true, FatOn: true, FatPercent: 30, FatSound: fatSounds[0], DiscordOn: true, Copy: true, Overlay: true, OverlayKey: "Alt+B", OverlayZoom: 100, ReadMoney: true,
+		Days: 3, MinSales: 5, Paint: "green", Sound: true, FatOn: true, FatPercent: 30, FatSound: fatSounds[0],
+		SharpOn: true, SharpTo: 15, FarmOn: true, StashOn: true, Farm: farmDefault(), FarmPercent: 10, DiscordOn: true, Copy: true, Overlay: true, OverlayKey: "Alt+B", OverlayZoom: 100, ReadMoney: true,
 		GearRanks: []string{"veteran", "master", "legend"}, ArtRanks: slices.Clone(rankOrder), Wallets: map[string]*Wallet{}}
 }
 
@@ -188,6 +199,11 @@ func (c *Config) clamp() {
 	odd := func(r string) bool { return !slices.Contains(rankOrder, r) }
 	c.GearRanks, c.ArtRanks = slices.DeleteFunc(c.GearRanks, odd), slices.DeleteFunc(c.ArtRanks, odd)
 	c.FatPercent, c.FatProfit = clampF(c.FatPercent, 1, 1000), max(c.FatProfit, 0)
+	if c.SharpTo != 5 && c.SharpTo != 10 {
+		c.SharpTo = 15
+	}
+	c.SharpCost, c.FarmPercent = min(max(c.SharpCost, 0), 1e12), clampF(c.FarmPercent, 1, 500)
+	c.Farm = slices.DeleteFunc(c.Farm, func(id string) bool { return !slices.Contains(farmList, id) })
 	if !slices.Contains(fatSounds, c.FatSound) {
 		c.FatSound = fatSounds[0]
 	}

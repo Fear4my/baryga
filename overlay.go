@@ -35,12 +35,18 @@ func rankOf(id string, q int) color.RGBA {
 type overlayModel struct {
 	st     stateView
 	key    string // клавиша, которой окошко вызывают
-	sell   bool   // открыта вкладка «Продать»
+	tab    int    // какая вкладка открыта
 	sel    string // выбранный лот
 	top    int    // с какой строки показываем
 	copied bool
 	note   string // короткое сообщение внизу
 }
+
+const (
+	tabBuy = iota
+	tabSharp
+	tabSell
+)
 
 // overlayer это окошко, каким его видит остальная программа.
 type overlayer interface {
@@ -65,7 +71,11 @@ const (
 // buyable это лоты по карману: сначала жирные, потом лучшие из остальных.
 func (m *overlayModel) buyable() []Deal {
 	var fat, rest []Deal
-	for _, d := range m.st.Deals {
+	list := m.st.Deals
+	if m.tab == tabSharp {
+		list = m.st.Sharps
+	}
+	for _, d := range list {
 		switch {
 		case d.Afford && d.Fat:
 			fat = append(fat, d)
@@ -88,7 +98,7 @@ func (m *overlayModel) index(ds []Deal) int {
 // move листает лоты клавишами. Возвращает выбранный.
 func (m *overlayModel) move(step int) *Deal {
 	ds := m.buyable()
-	if m.sell || len(ds) == 0 {
+	if m.tab == tabSell || len(ds) == 0 {
 		return nil
 	}
 	i := m.index(ds)
@@ -160,7 +170,12 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 	if !ok {
 		t = themes["green"]
 	}
-	const head, tabs, rowH, foot, detail = 54.0, 44.0, 56.0, 36.0, 158.0
+	const head, rowH, foot, detail = 54.0, 56.0, 36.0, 158.0
+	tabs := 44.0
+	tip := farmLine(m.st.FarmUp)
+	if tip != "" {
+		tabs += 32
+	}
 	ds := m.buyable()
 	idx := m.index(ds)
 	if idx < 0 && len(ds) > 0 {
@@ -179,7 +194,7 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 
 	h := head + tabs + foot
 	switch {
-	case m.sell:
+	case m.tab == tabSell:
 		h += math.Max(rowH*float64(len(hold)), 96) + 6
 	case len(ds) == 0:
 		h += 120
@@ -224,7 +239,15 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 
 	// Вкладки
 	x = 14
-	y := head + 8
+	y := head + 8.0
+	if tip != "" {
+		c.box(1, head-1, overW-2, 31, 0, t.pick)
+		c.box(1, head-1, 4, 31, 0, t.cash)
+		c.text(16, head+19, c.fit(tip, "bold", 14, overW-60), "bold", 14, t.text)
+		c.text(overW-29, head+21, "×", "text", 21, t.dim)
+		zone(overW-44, head-1, 44, 31, "farm-hide", "")
+		y += 32
+	}
 	tab := func(s string, on bool, action string) {
 		w := c.width(s, "bold", 15.5) + 24
 		col := t.dim
@@ -236,13 +259,14 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 		zone(x, y, w, 30, action, "")
 		x += w + 4
 	}
-	tab("Купить", !m.sell, "tab-buy")
+	tab("Купить", m.tab == tabBuy, "tab-buy")
+	tab("Заточить", m.tab == tabSharp, "tab-sharp")
 	s := "Продать"
 	if n := len(m.st.Wallet.Hold); n > 0 {
 		s += " " + itoa(int64(n))
 	}
-	tab(s, m.sell, "tab-sell")
-	c.right(overW-16, y+20, fmt.Sprintf("проверено %d из %d", m.st.Scanned, m.st.Total), "text", 13, t.dim)
+	tab(s, m.tab == tabSell, "tab-sell")
+	c.right(overW-16, y+20, fmt.Sprintf("%d из %d", m.st.Scanned, m.st.Total), "text", 13, t.dim)
 
 	y = head + tabs
 	line := func(y float64) { c.box(14, y, overW-28, 1, 0, t.line) }
@@ -252,11 +276,11 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 		c.icon(16, y+8, 37, id)
 	}
 	switch {
-	case m.sell && len(hold) == 0:
+	case m.tab == tabSell && len(hold) == 0:
 		c.text(16, y+38, "Сейчас продавать нечего.", "bold", 17, t.text)
 		c.text(16, y+62, "Нажми «Купил» у лота, и он появится здесь", "text", 14.5, t.dim)
 		c.text(16, y+81, "с ценой, за которую его выставить.", "text", 14.5, t.dim)
-	case m.sell:
+	case m.tab == tabSell:
 		for i, p := range hold {
 			if i > 0 {
 				line(y)
@@ -273,7 +297,7 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 			b := c.right(overW-16, y+44, g, "text", 13.5, col)
 			room := overW - 16 - 68 - math.Max(a, b) - 12
 			c.text(68, y+26, c.fit(nameOf(p.ID), "bold", 16, room), "bold", 16, t.text)
-			sub := subLine(p.ID, p.Q, p.P, p.Amount)
+			sub := subLine(p.ID, p.Q, max(p.P, p.To), p.Amount)
 			if sub != "" {
 				sub += ", "
 			}
@@ -289,6 +313,8 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 		if !m.st.Wallet.Known {
 			a, b1 = "Сколько у тебя денег?", "Открой инвентарь и нажми "+m.key+" ещё раз,"
 			b2 = "я увижу баланс. Или впиши его на странице."
+		} else if m.tab == tabSharp {
+			a, b1, b2 = "Пока не вижу, что точить", "На первый обход уходит минут десять,", "потом появятся артефакты под заточку."
 		} else if m.st.Problem != "" {
 			a, b1, b2 = "Аукцион не отвечает", "Загляни на страницу Барыги,", "там написано, что случилось."
 		} else {
@@ -324,6 +350,9 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 			room := overW - 16 - 68 - math.Max(a, b) - 12
 			c.text(68, y+26, c.fit(nameOf(d.ID), "bold", 16, room), "bold", 16, t.text)
 			sub := subLine(d.ID, d.Q, d.P, d.Amount)
+			if d.To > 0 {
+				sub += ", точить до +" + itoa(int64(d.To))
+			}
 			if sub == "" {
 				sub = "лот ещё " + leftText(d.Ends-m.st.Now)
 			}
@@ -364,6 +393,18 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 		zone(overW-24-w, y, w+24, foot, "page", "")
 	}
 	return c.img, hits
+}
+
+// farmLine это подсказка, что сейчас фармить, в одну строку.
+func farmLine(up []farmTip) string {
+	if len(up) == 0 {
+		return ""
+	}
+	f := up[0]
+	if f.Stash {
+		return fmt.Sprintf("Бегай тайники: всё дороже на %.0f%%", f.Percent)
+	}
+	return fmt.Sprintf("Фарми: %s, %s (+%.0f%%)", nameOf(f.ID), short(f.Now), f.Percent)
 }
 
 func leftText(ms int64) string {
@@ -429,11 +470,14 @@ func (m *overlayModel) detail(c *canvas, t theme, d Deal, y float64, zone func(x
 		unit = ", по " + num(d.SellUnit)
 	}
 	row(y+53, buy, num(d.Buy))
+	if d.To > 0 {
+		sell = "Заточи до +" + itoa(int64(d.To)) + " и выставь за"
+	}
 	row(y+75, sell+unit, num(d.SellTotal))
 	c.box(x+12, y+84, w-24, 1.5, 0, t.ink)
 	c.text(x+12, y+107, "Чистыми", "bold", 15.5, t.ink)
 	c.right(x+w-12, y+110, "+"+num(d.Profit), "tight", 28, t.ink)
-	if d.Rough {
+	if d.Rough && d.To == 0 {
 		c.text(x+82, y+107, "оценка грубая", "text", 13.5, t.inkdim)
 	}
 	btn := func(bx, bw float64, s, action string, full bool) {

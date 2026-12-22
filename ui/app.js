@@ -4,7 +4,7 @@
 const $ = s => document.querySelector(s);
 const main = $('#main');
 let S = null, items = [], byId = {};
-let view = 'deals', sel = null, chosen = false, itemView = null, lastFresh = null, showFar = false;
+let view = 'deals', sel = null, chosen = false, itemView = null, lastFresh = null, showFar = false, mode = 'flip';
 const F = { q: '', cat: '', sort: 'best' };
 
 const CATS = { art: 'Артефакты', weapon: 'Оружие', armor: 'Броня', attach: 'Обвесы и модули', ammo: 'Патроны и гранаты',
@@ -63,7 +63,7 @@ function slot(id, q) {
   const it = byId[id] || {};
   return `<span class="slot rk-${esc(rankName(id, q))}">${it.i ? `<img src="/icons/${esc(id)}.webp" alt="" loading="lazy">` : ''}</span>`;
 }
-const subOf = d => [byId[d.id] && byId[d.id].c === 'art' || d.p > 0 ? variant(d.q, d.p) : '', d.amount > 1 ? num(d.amount) + nb + 'шт.' : ''].filter(Boolean).join(', ');
+const subOf = d => [byId[d.id] && byId[d.id].c === 'art' || d.p > 0 ? variant(d.q, d.p) : '', d.to ? `точить до${nb}+${d.to}` : '', d.amount > 1 ? num(d.amount) + nb + 'шт.' : ''].filter(Boolean).join(', ');
 
 async function post(name, body) {
   const r = await fetch('/api/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -141,7 +141,7 @@ async function refresh() {
       const news = S.alerts.filter(a => a.seq > lastAlert);
       if (news.length && !document.hidden) {
         const a = news[news.length - 1]; lastAlert = a.seq;
-        toast(`${nameOf(a.id)}: ${a.head.toLowerCase()}. ${a.text}`, a.key ? () => { sel = a.key; chosen = true; F.q = F.cat = ''; go('deals'); const r = main.querySelector('.row[aria-pressed=true]'); if (r) r.scrollIntoView({ block: 'center' }); } : null, false, true, 'Показать');
+        toast(`${nameOf(a.id)}: ${a.head.toLowerCase()}. ${a.text}`, a.key ? () => { mode = 'flip'; sel = a.key; chosen = true; F.q = F.cat = ''; go('deals'); const r = main.querySelector('.row[aria-pressed=true]'); if (r) r.scrollIntoView({ block: 'center' }); } : null, false, true, 'Показать');
       }
       if (!document.hidden) paint();
     }
@@ -151,6 +151,22 @@ async function refresh() {
   }
   loading = false;
   if (again) { again = false; refresh(); }
+}
+
+// ---------- что сейчас фармить ----------
+const over = f => `на${nb}${pct(f.percent)} дороже обычного`;
+function farmBar() {
+  const b = $('#farm'), up = S.farmUp;
+  const st = up.find(f => f.stash), one = up.filter(f => !f.stash);
+  const parts = [];
+  if (st) parts.push(`<p><strong>Сейчас выгодно бегать тайники.</strong> Хлам и топливо оттуда берут ${over(st)}, сильнее всего ${st.top.map(f => `${esc(nameOf(f.id))}${nb}+${pct(f.percent)}`).join(', ')}.</p>`);
+  if (one.length) {
+    const f = one[0], rest = one.slice(1, 4);
+    parts.push(`<p><strong>Сейчас выгодно фармить: ${esc(nameOf(f.id))}.</strong> Берут по ${rub(f.now)}, это ${over(f)}.${rest.length ? ' Ещё ' + rest.map(x => `${esc(nameOf(x.id))}${nb}+${pct(x.percent)}`).join(', ') + '.' : ''}</p>`);
+  }
+  const h = parts.length ? `<div>${parts.join('')}</div><button data-act="farmhide" aria-label="Закрыть подсказку" title="Закрыть на полдня">×</button>` : '';
+  if (b.dataset.h !== h) { b.innerHTML = h; b.dataset.h = h; }
+  b.hidden = !h;
 }
 
 function paint() {
@@ -172,7 +188,7 @@ function paint() {
   $('#pauseB').textContent = S.config.paused ? 'Продолжить поиск' : 'Пауза';
   const busy = S.lastId ? `, последний: ${esc(nameOf(S.lastId))}` : '';
   $('#status').innerHTML = S.config.paused ? 'Поиск на паузе' : `Проверено ${num(S.scanned)} из ${num(S.total)} предметов${busy}`;
-  banner();
+  banner(); farmBar();
   if (itemView) return;
   if (view === 'deals') paintDeals();
   else if (view !== 'setup' && !(main.contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName))) paintPage();
@@ -200,11 +216,12 @@ function banner() {
 function go(v) { view = v; itemView = null; sel = v === 'deals' ? sel : null; main.innerHTML = ''; main.dataset.v = ''; paint(); if (v !== 'deals') paintPage(); }
 
 // ---------- сделки ----------
+const pool = () => mode === 'sharp' ? S.sharps : S.deals;
 function filtered() {
   const q = F.q.trim().toLowerCase().replace(/ё/g, 'е');
-  const l = S.deals.filter(d => {
+  const l = pool().filter(d => {
     const it = byId[d.id] || { n: '', e: '' };
-    return (!F.cat || it.c === F.cat) && (!q || (it.n + ' ' + it.e).toLowerCase().replace(/ё/g, 'е').includes(q));
+    return (!F.cat || mode === 'sharp' || it.c === F.cat) && (!q || (it.n + ' ' + it.e).toLowerCase().replace(/ё/g, 'е').includes(q));
   });
   const by = { profit: (a, b) => b.profit - a.profit, percent: (a, b) => b.percent - a.percent, fast: (a, b) => a.hours - b.hours,
     rare: (a, b) => rankNo(b) - rankNo(a) || b.profit - a.profit, fresh: (a, b) => b.found - a.found, cheap: (a, b) => a.buy - b.buy }[F.sort];
@@ -227,10 +244,12 @@ function paintDeals() {
     main.dataset.v = 'deals';
     main.innerHTML = `<div class="deals">
       <div class="filters">
+        <div class="seg" role="group" aria-label="Что искать"><button data-mode="flip" aria-pressed="${mode === 'flip'}">Перепродать</button><button data-mode="sharp" aria-pressed="${mode === 'sharp'}">Заточить</button></div>
         <input class="in" type="search" id="fq" placeholder="Найти предмет" aria-label="Найти предмет" autocomplete="off">
-        <select class="in" id="fcat" aria-label="Категория"><option value="">Все категории</option>${Object.entries(CATS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
+        <select class="in" id="fcat" aria-label="Категория"${mode === 'sharp' ? ' hidden' : ''}><option value="">Все категории</option>${Object.entries(CATS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
         <select class="in" id="fsort" aria-label="Порядок"><option value="best">Сначала лучшие для роста</option><option value="profit">По прибыли в рублях</option><option value="percent">По проценту</option><option value="fast">Быстрее всего уйдут</option><option value="cheap">Сначала дешёвые</option><option value="rare">Сначала редкие</option><option value="fresh">Только что найденные</option></select>
-        <div class="rkw"><span>Снаряжение</span><span id="franks"></span></div>
+        <div class="rkw"${mode === 'sharp' ? ' hidden' : ''}><span>Снаряжение</span><span id="franks"></span></div>
+        <div class="rkw"${mode === 'sharp' ? '' : ' hidden'}><label for="shto">Точить до</label><select class="in" id="shto" data-shto>${[5, 10, 15].map(n => `<option value="${n}"${S.config.sharpTo === n ? ' selected' : ''}>+${n}</option>`).join('')}</select><label for="shc">Заточка одного мне стоит</label><input class="in" id="shc" data-n="sharpCost" placeholder="0" value="${S.config.sharpCost ? num(S.config.sharpCost) : ''}"><span>₽</span></div>
       </div>
       <div class="cols"><span></span><span>Лот</span><span>Купить</span><span>Продать</span><span>Прибыль</span><span>Уйдёт за</span></div>
       <div class="list scroll" id="list"></div></div>
@@ -243,6 +262,7 @@ function paintDeals() {
   const rk = S.config.gearRanks.join();
   if ($('#franks').dataset.v !== rk) { $('#franks').dataset.v = rk; $('#franks').innerHTML = rankChips('gearRanks', S.config.gearRanks, 'Какое снаряжение показывать'); }
   const all = filtered(), known = S.wallet.known;
+  if (mode === 'sharp') return paintSharp(all, known);
   const plan = all.filter(d => d.plan), fat = all.filter(d => d.fat && d.afford && !d.plan), can = all.filter(d => d.afford && !d.plan && !d.fat), far = all.filter(d => !d.afford);
   let h = '';
   if (fat.length) h += '<div class="group"><h2>Жирные лоты</h2><p>Тут хорошо и в процентах, и в рублях.</p></div>' + fat.map(row).join('');
@@ -270,6 +290,18 @@ function paintDeals() {
       : `<div class="empty"><h2>Ищу выгодные лоты</h2><p>Обхожу аукцион предмет за предметом. Первые находки обычно появляются за пару минут.</p></div>`);
   }
   if (S.blurry) h = blurryHTML() + h;
+  putList(h, fat[0] || plan[0] || can[0] || far[0]);
+}
+// Артефакты, которые выгодно купить, заточить и продать.
+function paintSharp(all, known) {
+  const can = all.filter(d => d.afford), far = all.filter(d => !d.afford), to = S.config.sharpTo;
+  let h = '';
+  if (can.length) h += `<div class="group"><h2>Купи, заточи и продай</h2><p>Прибыль уже без комиссии${S.config.sharpCost ? ' и заточки за ' + rub(S.config.sharpCost) : ''}. ${S.config.sharpCost ? '' : 'Заточку считаю бесплатной, впиши её цену выше, если это не так.'}</p></div>` + can.map(row).join('');
+  if (far.length) h += `<div class="group"><h2>Пока не потянуть</h2></div>` + far.slice(0, 60).map(row).join('');
+  if (!all.length) h = `<div class="empty"><h2>${F.q ? 'По поиску пусто' : 'Пока не вижу, что выгодно точить'}</h2><p>${S.config.off.includes('art') ? 'Артефакты выключены в настройках, раздел «Где искать».' : `Сравниваю артефакты без заточки с такими же на +${to}. На первый обход уходит минут десять: у каждого надо прочитать продажи за две недели.`}</p></div>`;
+  putList(h, can[0] || far[0]);
+}
+function putList(h, best) {
   const list = $('#list');
   if (list.dataset.h !== h) {
     const f = document.activeElement, k = list.contains(f) ? f.dataset.key : null;
@@ -277,10 +309,10 @@ function paintDeals() {
     if (k) { const b = [...list.querySelectorAll('.row')].find(x => x.dataset.key === k); if (b) b.focus({ preventScroll: true }); }
   }
   // Пока человек сам не выбрал лот, показываем чек лучшего. Но не подменяем его под курсором.
-  const lost = !S.deals.some(d => d.key === sel);
+  const lost = !pool().some(d => d.key === sel);
   if (lost || (!chosen && innerWidth > 900 && !$('#side').matches(':hover'))) {
     chosen = false;
-    if (innerWidth > 900) sel = (fat[0] || plan[0] || can[0] || far[0] || {}).key || null; else sel = null;
+    if (innerWidth > 900) sel = (best || {}).key || null; else sel = null;
     list.querySelectorAll('.row').forEach(r => r.setAttribute('aria-pressed', r.dataset.key === sel));
   }
   paintCheck();
@@ -300,22 +332,27 @@ async function autoCopy(d) {
   try { await navigator.clipboard.writeText(nameOf(d.id)); copied = d.id; paintCheck(); } catch (e) { /* останется кнопка */ }
 }
 function paintCheck() {
-  const side = $('#side'), d = S.deals.find(x => x.key === sel);
+  const side = $('#side'), d = pool().find(x => x.key === sel);
   let h = '';
   if (d) {
     const many = d.amount > 1, it = byId[d.id] || {}, w = S.wallet;
     const fav = S.favs.some(f => f.id === d.id);
     const why = [];
-    if (d.capped) why.push(`Обычно уходит по ${rub(d.median)}, но сейчас другие продают дешевле, поэтому цену считаю ниже.`);
+    if (d.to) {
+      if (d.byLots) why.push(`<span class="warn">Продаж на +${d.to} не нашёл. Цену взял по чужим лотам: их ${d.byLots}, беру самый дешёвый.</span>`);
+      else why.push(`За две недели на +${d.to} видел ${d.sales} ${plural(d.sales, 'продажу', 'продажи', 'продаж')}. Цену беру чуть ниже средней: у заточенных она зависит ещё и от доп. свойств.`);
+      if (d.ahead) why.push(`Таких же на +${d.to} дешевле твоего сейчас ${d.ahead}.`);
+    } else if (d.capped) why.push(`Обычно уходит по ${rub(d.median)}, но сейчас другие продают дешевле, поэтому цену считаю ниже.`);
     else if (d.sellUnit < d.median * .985) why.push(`За последние дни уходило по ${rub(d.median)}, но цена проседает, беру нижнюю.`);
-    why.push(`Оценка по ${d.sales} ${plural(d.sales, 'продаже', 'продажам', 'продажам')}, в день уходит примерно ${d.perDay >= 1.5 ? num(d.perDay) : dec(d.perDay, 1)}.${d.ahead ? ` Перед тобой в очереди ${d.ahead} ${plural(d.ahead, 'лот', 'лота', 'лотов')} дешевле.` : ''}`);
-    if (d.rough) why.unshift('<span class="warn">Точно таких продаж мало, оценка грубая.</span>');
+    if (!d.to) why.push(`Оценка по ${d.sales} ${plural(d.sales, 'продаже', 'продажам', 'продажам')}, в день уходит примерно ${d.perDay >= 1.5 ? num(d.perDay) : dec(d.perDay, 1)}.${d.ahead ? ` Перед тобой в очереди ${d.ahead} ${plural(d.ahead, 'лот', 'лота', 'лотов')} дешевле.` : ''}`);
+    if (d.rough && !d.byLots) why.unshift('<span class="warn">Точно таких продаж мало, оценка грубая.</span>');
     if (d.bonus) why.push('У предмета есть доп. свойства, глянь их в игре перед покупкой.');
     h = `<div class="check"><div class="head">${slot(d.id, d.q)}<div><h2>${esc(it.n || d.id)}</h2><p>${esc(subOf(d))}${subOf(d) ? ', ' : ''}лот ещё ${left(d.ends)}</p></div></div>
       ${findBox(d)}
       <div class="ln"><span>Купить</span><i></i><b>${rub(d.buy)}</b></div>
       ${many ? `<div class="ln small"><span>за штуку</span><i></i><b>${rub(d.buy / d.amount)}</b></div>` : ''}
-      <div class="ln"><span>Выставить за</span><i></i><b>${rub(d.sellTotal)}</b></div>
+      ${d.to ? `<div class="ln"><span>Заточить до +${d.to}</span><i></i><b>${d.cost ? '−' + rub(d.cost) : 'бесплатно'}</b></div>` : ''}
+      <div class="ln"><span>Выставить${d.to ? ' на +' + d.to : ''} за</span><i></i><b>${rub(d.sellTotal)}</b></div>
       ${many ? `<div class="ln small"><span>за штуку</span><i></i><b>${rub(d.sellUnit)}</b></div>` : ''}
       <div class="ln"><span>Комиссия ${dec(S.config.fee, 1)}%</span><i></i><b>−${rub(d.fee)}</b></div>
       <div class="total"><span>Чистыми</span><b>${plus(d.profit)}</b></div>
@@ -432,6 +469,13 @@ function setupHTML() {
     <div class="f"><label for="fp">Прибыль от</label><input class="in" id="fp" data-n="fatPercent" value="${dec(c.fatPercent, 1)}"><span>% и сразу от</span><input class="in" aria-label="Прибыль от, рублей" data-n="fatProfit" value="${c.fatProfit ? num(c.fatProfit) : ''}" placeholder="${num(S.fatProfitNow)}"><span>₽</span></div>
     <p class="dim">${c.fatProfit ? 'Сотри рубли, и я буду подбирать их под твой баланс.' : `Рубли подбираю под твой баланс, сейчас это ${rub(S.fatProfitNow)}. Можно вписать свои.`}</p>
     <div class="f"><label for="fs">Звук</label><select class="in" id="fs" data-fs>${Object.entries(FATS).map(([k, v]) => `<option value="${k}"${c.fatSound === k ? ' selected' : ''}>${v}</option>`).join('')}</select><button class="btn sec" data-act="fatplay">Послушать</button></div>${c.sound ? '' : '<p class="err">Сейчас звук выключен. Включить можно внизу страницы.</p>'}</div></div>
+  <div class="set"><h2>Что фармить</h2><div class="body">
+    ${tick('farmOn', c.farmOn, 'Подсказывать, что сейчас выгодно фармить')}
+    ${c.farmOn ? `<div class="f"><label for="fmp">Говорить, если дороже обычного на</label><input class="in" id="fmp" data-n="farmPercent" value="${dec(c.farmPercent, 1)}"><span>%</span></div>
+    ${tick('stashOn', c.stashOn, 'Тайники: хлам и топливо для крафтеров')}
+    <p class="dim">Обычная цена это средняя за прошлые дни. Для тайников смотрю на всё сразу: ${c.stashList.length} ${plural(c.stashList.length, 'вещь', 'вещи', 'вещей')}, от канистр и ткани до дрожжей.</p>
+    <p>Бартер, который ты готов фармить:</p>
+    <div class="cats">${c.farmList.map(id => { const f = S.farmAll.find(x => x.id === id); return `<label class="tick"><input type="checkbox" data-farm="${id}"${c.farm.includes(id) ? ' checked' : ''}><span>${esc(nameOf(id))}${f ? `<br><span class="dim">${short(f.now)}, обычно ${short(f.usual)}</span>` : ''}</span></label>`; }).join('')}</div>` : ''}</div></div>
   <div class="set"><h2>Деньги</h2><div class="body">
     <div class="f"><label for="rs">Не тратить на закупку</label><input class="in" id="rs" data-n="reserve" value="${dec(c.reserve, 1)}"><span>% баланса</span></div><p class="dim">За выставление лота игра берёт взнос, поэтому выходить в полный ноль нельзя.</p>
     <div class="f"><label for="fe">Комиссия аукциона</label><input class="in" id="fe" data-n="fee" value="${dec(c.fee, 1)}"><span>% с продажи</span></div></div></div>
@@ -576,7 +620,8 @@ document.addEventListener('click', e => {
   if (e.target.id === 'side') { sel = null; paintDeals(); return; }
   if (!t) return;
   if (t.dataset.go) return go(t.dataset.go);
-  if (t.classList.contains('row')) { sel = t.dataset.key; chosen = true; main.querySelectorAll('.row').forEach(r => r.setAttribute('aria-pressed', r === t)); paintCheck(); $('#side').scrollTop = 0; const d = S.deals.find(x => x.key === sel); if (d) autoCopy(d); return; }
+  if (t.classList.contains('row')) { sel = t.dataset.key; chosen = true; main.querySelectorAll('.row').forEach(r => r.setAttribute('aria-pressed', r === t)); paintCheck(); $('#side').scrollTop = 0; const d = pool().find(x => x.key === sel); if (d) autoCopy(d); return; }
+  if (t.dataset.mode) { mode = t.dataset.mode; sel = null; chosen = false; main.dataset.v = ''; return paintDeals(); }
   if (t.dataset.rank) {
     const [k, r] = t.dataset.rank.split(':'), on = S.config[k];
     return cfg({ [k]: RORD.filter(x => x === r ? !on.includes(r) : on.includes(x)) });
@@ -585,7 +630,7 @@ document.addEventListener('click', e => {
   if (t.dataset.add) return act(async () => { await post('fav', { id: t.dataset.add, on: true, q: -1, below: 0 }); toast('Слежу: ' + nameOf(t.dataset.add)); t.blur(); $('#pick').value = ''; await refresh(); paintPage(); });
   if (t.dataset.days) { itemView.days = +t.dataset.days; return drawItem(); }
   if (t.dataset.paintSet) return cfg({ paint: t.dataset.paintSet });
-  const d = S.deals.find(x => x.key === sel), tr = t.closest('tr');
+  const d = pool().find(x => x.key === sel), tr = t.closest('tr');
   const run = {
     quit: () => act(async () => { await post('quit', {}); lost = 'quit'; if (es) es.close(); banner(); clearTimeout(retry); retry = setTimeout(refresh, 2500); }),
     skip: () => { skipped = S.update.found; banner(); },
@@ -616,6 +661,7 @@ document.addEventListener('click', e => {
     keyback: () => { keyEdit = false; paintPage(); },
     keydrop: () => act(async () => { toast(await post('key', { region: S.config.region })); await refresh(); paintPage(); }),
     hookdrop: () => act(async () => { toast(await post('webhook', { webhook: '' })); await refresh(); paintPage(); }),
+    farmhide: () => act(async () => { await post('farmhide', { on: true }); toast('Подсказку спрятал на полдня', () => act(async () => { await post('farmhide', { on: false }); refresh(); })); refresh(); }),
     fatplay: () => fatPlay($('#fs').value),
     sound: () => cfg({ sound: !S.config.sound }).then(() => S.config.sound && beep()),
     pause: () => cfg({ paused: !S.config.paused }),
@@ -661,6 +707,9 @@ document.addEventListener('submit', e => {
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.dataset.c) return cfg({ [t.dataset.c]: t.checked }).then(late);
+  if ('shto' in t.dataset) return cfg({ sharpTo: +t.value });
+  if (t.dataset.farm) return cfg({ farm: [...main.querySelectorAll('[data-farm]')].filter(x => x.checked).map(x => x.dataset.farm) });
+  if (t.dataset.n === 'sharpCost' && !t.value.trim()) return cfg({ sharpCost: 0 });
   if ('fs' in t.dataset) { fatPlay(t.value); return cfg({ fatSound: t.value }); }
   if (t.dataset.n === 'fatProfit' && !t.value.trim()) return cfg({ fatProfit: 0 });
   if ('oz' in t.dataset) return cfg({ overlayZoom: +t.value });
@@ -669,7 +718,7 @@ document.addEventListener('change', e => {
   if (t.dataset.n) {
     const v = parseMoney(t.value.replace('%', ''));
     const f = parseFloat(t.value.replace(',', '.'));
-    const val = ['minProfit', 'minSales', 'fatProfit'].includes(t.dataset.n) ? v : f;
+    const val = ['minProfit', 'minSales', 'fatProfit', 'sharpCost'].includes(t.dataset.n) ? v : f;
     if (val === null || Number.isNaN(val)) { toast('Тут нужно число', null, true); return paintPage(); }
     return cfg({ [t.dataset.n]: val });
   }

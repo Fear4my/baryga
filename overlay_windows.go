@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/png"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -547,7 +548,10 @@ func (o *overlayWin) act(h hit) {
 		o.unpop()
 		return
 	case "pop-open":
-		o.m.sell = o.popped.N > 0
+		o.m.tab = tabBuy
+		if o.popped.N > 0 {
+			o.m.tab = tabSell
+		}
 		o.show()
 		if o.popped.Key != "" {
 			o.act(hit{action: "pick", arg: o.popped.Key})
@@ -557,9 +561,13 @@ func (o *overlayWin) act(h hit) {
 		o.hide()
 		return
 	case "tab-buy":
-		o.m.sell = false
+		o.m.tab = tabBuy
+	case "tab-sharp":
+		o.m.tab = tabSharp
+	case "farm-hide":
+		o.app.hideFarm(true)
 	case "tab-sell":
-		o.m.sell = true
+		o.m.tab = tabSell
 	case "page":
 		o.page()
 	case "smaller", "bigger":
@@ -589,7 +597,7 @@ func (o *overlayWin) act(h hit) {
 		o.say("Размер окошка " + itoa(int64(zoom)) + "%")
 	case "pick":
 		o.m.sel = h.arg
-		for _, d := range o.m.st.Deals {
+		for _, d := range slices.Concat(o.m.st.Deals, o.m.st.Sharps) {
 			if d.Key == h.arg {
 				o.m.copied = o.copyName(d.ID)
 			}
@@ -606,7 +614,7 @@ func (o *overlayWin) act(h hit) {
 			o.m.sel, o.m.copied = "", false
 		}
 	case "ban":
-		for _, d := range o.m.st.Deals {
+		for _, d := range slices.Concat(o.m.st.Deals, o.m.st.Sharps) {
 			if d.Key == h.arg && o.app.ban(d.ID, true) == nil {
 				o.say("Больше не показываю: " + nameOf(d.ID))
 				break

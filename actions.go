@@ -78,7 +78,7 @@ func (a *App) setConfig(set map[string]json.RawMessage) error {
 	c := *a.cfg
 	fields := map[string]any{"minPercent": &c.MinPercent, "minProfit": &c.MinProfit, "auto": &c.Auto, "either": &c.Either,
 		"fee": &c.Fee, "reserve": &c.Reserve, "days": &c.Days, "minSales": &c.MinSales, "off": &c.Off, "gearRanks": &c.GearRanks, "artRanks": &c.ArtRanks,
-		"paint": &c.Paint, "sound": &c.Sound, "fatOn": &c.FatOn, "fatPercent": &c.FatPercent, "fatProfit": &c.FatProfit, "fatSound": &c.FatSound, "paused": &c.Paused, "background": &c.Background, "copy": &c.Copy, "overlay": &c.Overlay, "overlayKey": &c.OverlayKey, "overlayZoom": &c.OverlayZoom, "readMoney": &c.ReadMoney, "discordOn": &c.DiscordOn}
+		"paint": &c.Paint, "sound": &c.Sound, "fatOn": &c.FatOn, "fatPercent": &c.FatPercent, "fatProfit": &c.FatProfit, "fatSound": &c.FatSound, "paused": &c.Paused, "background": &c.Background, "copy": &c.Copy, "sharpOn": &c.SharpOn, "sharpTo": &c.SharpTo, "sharpCost": &c.SharpCost, "farmOn": &c.FarmOn, "farm": &c.Farm, "stashOn": &c.StashOn, "farmPercent": &c.FarmPercent, "overlay": &c.Overlay, "overlayKey": &c.OverlayKey, "overlayZoom": &c.OverlayZoom, "readMoney": &c.ReadMoney, "discordOn": &c.DiscordOn}
 	for k, raw := range set {
 		p, ok := fields[k]
 		if !ok || json.Unmarshal(raw, p) != nil {
@@ -108,7 +108,19 @@ func (a *App) setConfig(set map[string]json.RawMessage) error {
 			}
 		}
 	}
+	again := c.SharpOn != a.cfg.SharpOn || c.SharpTo != a.cfg.SharpTo || c.SharpCost != a.cfg.SharpCost || c.Fee != a.cfg.Fee
 	*a.cfg = c
+	for _, s := range a.st {
+		if again && catOf(s.id) == "art" {
+			a.sharpen(s, time.Now())
+		}
+	}
+	if m, ok := a.market.(*demoMarket); ok {
+		for _, id := range slices.Concat(c.Farm, stashList) {
+			m.ensure(id)
+			a.track(id)
+		}
+	}
 	a.save()
 	a.bump()
 	if a.over != nil {
@@ -179,7 +191,7 @@ func (a *App) buy(key string) (string, error) {
 	defer a.mu.Unlock()
 	w := a.wallet()
 	for _, s := range a.st {
-		for _, d := range s.deals {
+		for _, d := range slices.Concat(s.deals, s.sharps) {
 			if d.Key != key {
 				continue
 			}
@@ -204,11 +216,17 @@ func (a *App) buy(key string) (string, error) {
 			}
 			w.Next++
 			w.Purchases = append(w.Purchases, Purchase{N: w.Next, ID: d.ID, Q: d.Q, P: d.P, Bonus: bonus, Amount: d.Amount,
-				Buy: d.Buy, Target: d.SellTotal, Bought: time.Now().UnixMilli(), DealKey: key, FromCash: w.Known && !paid})
+				To: d.To, Extra: d.Cost, Buy: d.Buy, Target: d.SellTotal, Bought: time.Now().UnixMilli(), DealKey: key, FromCash: w.Known && !paid})
 			if w.Known && !paid {
 				w.Balance -= d.Buy
 			}
 			a.hidden[key] = true
+			// Лот куплен, предлагать его для другого дела уже нельзя.
+			for _, o := range slices.Concat(s.deals, s.sharps) {
+				if o.Buy == d.Buy && o.Ends == d.Ends && o.Q == d.Q && o.P == d.P {
+					a.hidden[o.Key] = true
+				}
+			}
 			w.mark()
 			a.save()
 			a.bump()
@@ -257,6 +275,7 @@ func (a *App) sell(n, price int64) (string, error) {
 		if w.Known {
 			w.Balance += p.Net
 		}
+		p.Net -= p.Extra // за заточку заплатил раньше, но прибыль считаем с ней
 		w.mark()
 		a.save()
 		a.bump()

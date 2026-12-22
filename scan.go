@@ -28,6 +28,11 @@ type itemState struct {
 	busy     bool
 	fails    int
 	deals    []Deal
+	sharps   []Deal // что выгодно заточить
+	deep     []Sale // продажи за две недели, если они нужны
+	deepAt   time.Time
+	deepCov  float64
+	farm     farmPrice
 	cheapest int64
 }
 
@@ -133,6 +138,9 @@ func (a *App) restart() {
 			m.ensure(f.ID)
 		}
 		for id := range a.held() {
+			m.ensure(id)
+		}
+		for _, id := range slices.Concat(a.cfg.Farm, stashList) {
 			m.ensure(id)
 		}
 	}
@@ -244,6 +252,10 @@ func (a *App) next() *itemState {
 	for _, f := range a.cfg.Favs {
 		favs[f.ID] = true
 	}
+	farm := map[string]bool{}
+	for _, id := range slices.Concat(a.cfg.Farm, stashList) {
+		farm[id] = a.farmed(id)
+	}
 	cash := int64(0)
 	if w := a.wallet(); w.Known {
 		cash = a.spendable()
@@ -256,7 +268,7 @@ func (a *App) next() *itemState {
 	for _, id := range a.order {
 		s := a.st[id]
 		cat := catOf(id)
-		if s.busy || (!favs[id] && a.skip(id)) || (part && (cat == "art" || cat == "weapon" || cat == "armor")) {
+		if s.busy || (!favs[id] && !farm[id] && a.skip(id)) || (part && (cat == "art" || cat == "weapon" || cat == "armor")) {
 			continue
 		}
 		r := 1.5
@@ -265,7 +277,14 @@ func (a *App) next() *itemState {
 				r = 100
 			}
 		} else {
-			r = float64(now.Sub(s.scanned)) / float64(a.interval(s, favs[id], cash))
+			every := a.interval(s, favs[id], cash)
+			if farm[id] {
+				every = min(every, 10*time.Minute)
+				if s.deepAt.IsZero() {
+					every = min(every, 2*time.Minute) // обычную цену ещё не знаем
+				}
+			}
+			r = float64(now.Sub(s.scanned)) / float64(every)
 		}
 		if r > bestR {
 			best, bestR = s, r
@@ -376,11 +395,18 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int) error {
 	}
 	sales, covered, histAt := s.sales, s.covered, s.histAt
 	hot := len(s.deals) > 0
+	farm := a.farmed(s.id)
+	// Длинная история стоит много запросов, поэтому сперва обходим всех по разу.
+	dig := a.wantsDeep(s.id) && time.Since(s.deepAt) > deepTTL && !s.scanned.IsZero()
+	deep, deepAt, deepCov := s.deep, s.deepAt, s.deepCov
 	a.mu.Unlock()
 
 	lp, hp, histTTL := 2, 2, time.Hour
 	if fav || hot {
 		lp, hp, histTTL = 4, 4, 10*time.Minute
+	}
+	if farm {
+		histTTL = 10 * time.Minute
 	}
 	if held || rise {
 		histTTL = 3 * time.Minute // взлёт видно по свежим продажам, поэтому перечитываем их чаще
@@ -408,6 +434,12 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int) error {
 			}
 		}
 		sales, histAt = append([]Sale(nil), sales[:n]...), time.Now()
+	}
+	if dig {
+		if deep, deepCov, err = fetchDeep(ctx, m, s.id, farm); err != nil {
+			return err
+		}
+		deep, deepAt = slices.Clip(deep), time.Now()
 	}
 	now := time.Now()
 	deals := findDeals(s.id, lots, sales, quoteOpts{Now: now, Days: days, Covered: covered, MinSales: minSales}, fee)
@@ -437,6 +469,11 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int) error {
 	}
 	s.lots, s.total, s.sales, s.covered, s.histAt = lots, total, sales, covered, histAt
 	s.deals, s.scanned, s.cheapest = deals, now, cheapest
+	s.deep, s.deepAt, s.deepCov = deep, deepAt, deepCov
+	a.sharpen(s, now)
+	if farm {
+		s.farm = farmOf(s.id, lots, s.long(), now)
+	}
 	s.perDay = float64(len(sales)) / math.Max(covered, 1.0/24)
 	a.lastID, a.lastAt = s.id, now
 	a.announce(s, old, first)
@@ -551,6 +588,9 @@ func (a *App) nowUnit(p *Purchase, s *itemState, now time.Time) (int64, bool) {
 	if s == nil || s.scanned.IsZero() {
 		return 0, false
 	}
+	if p.To > p.P {
+		return sharpUnit(p, s, now)
+	}
 	v := Variant{Q: int16(p.Q), P: int16(p.P), Bonus: bonusOf(p.Bonus)}
 	lot := Lot{Amount: int32(p.Amount), Buyout: p.Buy, End: stamp(now.Add(time.Hour)), V: v}
 	q, ok := quoteLot(lot, -1, s.lots, s.sales, a.opts(s, now))
@@ -560,6 +600,21 @@ func (a *App) nowUnit(p *Purchase, s *itemState, now time.Time) (int64, bool) {
 		price, ok = live, true
 	}
 	return int64(price), ok
+}
+
+// sharpUnit это цена купленного под заточку: считаем так, будто он уже заточен.
+func sharpUnit(p *Purchase, s *itemState, now time.Time) (int64, bool) {
+	raw := Lot{Buyout: 1, Amount: 1, V: Variant{Q: int16(p.Q)}}
+	covered := s.covered
+	if !s.deepAt.IsZero() {
+		covered = s.deepCov
+	}
+	for _, d := range sharpDeals(p.ID, append([]Lot{raw}, s.lots...), s.long(), covered, p.To, 0, 0, now) {
+		if d.Q == p.Q {
+			return d.SellUnit, true
+		}
+	}
+	return 0, false
 }
 
 // checkHeld смотрит, не взлетело ли то, что лежит в покупках.
@@ -583,7 +638,7 @@ func (a *App) checkHeld(s *itemState, now time.Time) {
 			p.Told = 0 // цена вернулась, следующий взлёт снова будет новостью
 			a.save()
 		}
-		net := netOf(total, a.cfg.Fee) - p.Buy
+		net := netOf(total, a.cfg.Fee) - p.Buy - p.Extra
 		if total < p.threshold() || (p.Goal == 0 && net <= 0) {
 			continue
 		}
