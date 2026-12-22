@@ -78,7 +78,7 @@ func (a *App) setConfig(set map[string]json.RawMessage) error {
 	c := *a.cfg
 	fields := map[string]any{"minPercent": &c.MinPercent, "minProfit": &c.MinProfit, "auto": &c.Auto, "either": &c.Either,
 		"fee": &c.Fee, "reserve": &c.Reserve, "days": &c.Days, "minSales": &c.MinSales, "off": &c.Off, "gearRanks": &c.GearRanks, "artRanks": &c.ArtRanks,
-		"paint": &c.Paint, "sound": &c.Sound, "paused": &c.Paused, "background": &c.Background, "copy": &c.Copy, "overlay": &c.Overlay, "overlayKey": &c.OverlayKey, "readMoney": &c.ReadMoney, "discordOn": &c.DiscordOn}
+		"paint": &c.Paint, "sound": &c.Sound, "paused": &c.Paused, "background": &c.Background, "copy": &c.Copy, "overlay": &c.Overlay, "overlayKey": &c.OverlayKey, "overlayZoom": &c.OverlayZoom, "readMoney": &c.ReadMoney, "discordOn": &c.DiscordOn}
 	for k, raw := range set {
 		p, ok := fields[k]
 		if !ok || json.Unmarshal(raw, p) != nil {
@@ -142,6 +142,10 @@ func (a *App) seeMoney(v int64) bool {
 	defer a.mu.Unlock()
 	if a.market.Demo() || v < 0 || v > 1e13 {
 		return false
+	}
+	if a.blurry != nil {
+		a.blurry, a.blurryAt = nil, 0
+		a.bump()
 	}
 	w := a.wallet()
 	w.Seen = time.Now().UnixMilli()

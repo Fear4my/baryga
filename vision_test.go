@@ -6,18 +6,21 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"math/rand"
+	"os"
 	"strings"
 	"testing"
 
 	"golang.org/x/image/draw"
 )
 
-// Рисует строку «Рубль | 123 456 руб.» из образцов, как она выглядит в инвентаре.
-func moneyLine(t *testing.T, r *rand.Rand, sum int64, scale float64, word bool) *image.RGBA {
+// Рисует строку «Рубль | 123 456 руб.» так же, как её рисует игра: цифры с
+// долями точки, буквы из образцов. h это высота цифр, zoom растягивает готовое.
+func moneyLine(r *rand.Rand, sum int64, h, zoom float64, word bool) *image.RGBA {
 	src, err := png.Decode(bytes.NewReader(glyphPNG))
 	if err != nil {
-		t.Fatal(err)
+		panic(err)
 	}
 	by := map[rune][]image.Rectangle{}
 	for _, l := range strings.Split(strings.TrimSpace(glyphList), "\n") {
@@ -26,67 +29,155 @@ func moneyLine(t *testing.T, r *rand.Rand, sum int64, scale float64, word bool) 
 		fmt.Sscan(l, &c, &x, &y, &w, &h)
 		by[[]rune(c)[0]] = append(by[[]rune(c)[0]], image.Rect(x, y, x+w, y+h))
 	}
-	img := image.NewRGBA(image.Rect(0, 0, 330, 70))
-	for y := 0; y < 70; y++ {
-		for x := 0; x < 330; x++ {
-			v := uint8(34 + (x+y)/40 + r.Intn(3))
-			img.Set(x, y, color.RGBA{v, v + 1, v + 2, 255})
+	digitsOnce.Do(loadDigits)
+	W, H := int(h*26), int(h*4)
+	img := image.NewRGBA(image.Rect(0, 0, W, H))
+	bg := func(x, y int) float64 { return 34 + float64(x+y)/h/3 }
+	set := func(x, y int, v float64) {
+		c := uint8(v)
+		img.Set(x, y, color.RGBA{c, c, c + 1, 255})
+	}
+	for y := 0; y < H; y++ {
+		for x := 0; x < W; x++ {
+			set(x, y, bg(x, y)+float64(r.Intn(3)))
 		}
 	}
-	const base = 40
-	put := func(x int, c rune, h, bottom int) int {
+	base := math.Round(h * 2.4)
+	k := h / 12.14
+	put := func(x float64, c rune, down float64) float64 {
 		s := by[c][r.Intn(len(by[c]))]
-		w := (s.Dx()*h + s.Dy()/2) / s.Dy()
-		draw.CatmullRom.Scale(img, image.Rect(x, bottom-h, x+w, bottom), src, s, draw.Over, nil)
-		return x + w + 1 + r.Intn(2)
+		x0, x1 := int(math.Round(x)), int(math.Round(x+float64(s.Dx())*k))
+		y1 := int(base + math.Round(down*k))
+		draw.CatmullRom.Scale(img, image.Rect(x0, y1-int(math.Round(float64(s.Dy())*k)), x1, y1), src, s, draw.Over, nil)
+		return float64(x1) + k
 	}
-	x := 30
+	x := h * 2
 	if word {
-		x = put(x, 'Р', 12, base)
-		x = put(x, 'у', 13, base+4)
-		put(x, 'б', 12, base)
+		x = put(x, 'Р', 0)
+		x = put(x, 'у', 4)
+		put(x, 'б', 0)
 	}
-	x = 88
-	s := itoa(sum)
-	for i, c := range s {
-		x = put(x, c, 12, base)
-		if left := len(s) - 1 - i; left > 0 && left%3 == 0 {
-			x += 5
+	x = h*2 + h*4.3
+	if word {
+		for y := 0; y < int(base+k); y++ {
+			set(int(x-h*.55), y, 175)
 		}
 	}
-	x += 6
-	x = put(x, 'р', 13, base+4)
-	x = put(x, 'у', 13, base+4)
-	put(x, 'б', 12, base)
-	big := image.NewRGBA(image.Rect(0, 0, int(330*scale), int(70*scale)))
+	x += r.Float64() - .5
+	y0 := base - h + (r.Float64()-.5)*.2
+	s := itoa(sum)
+	w, rows := int(h)+2, int(h*1.3)
+	buf := make([]float64, w*rows)
+	for i, c := range s {
+		px, py := int(math.Floor(x)), int(y0)-1
+		drawDigit(int(c-'0'), x, y0, h, px, py, w, rows, buf)
+		for j, v := range buf {
+			if v > 0 {
+				a, b := px+j%w, py+j/w
+				was, _, _, _ := img.At(a, b).RGBA()
+				set(a, b, float64(was>>8)+(175-bg(a, b))*v)
+			}
+		}
+		x += digitDX * h
+		if left := len(s) - 1 - i; left > 0 && left%3 == 0 {
+			x += spaceDX * h
+		}
+	}
+	x += (tailDX - digitDX) * h
+	x = put(x, 'р', 4)
+	x = put(x, 'у', 4)
+	put(x, 'б', 0)
+	if zoom == 1 {
+		return img
+	}
+	big := image.NewRGBA(image.Rect(0, 0, int(float64(W)*zoom), int(float64(H)*zoom)))
 	draw.BiLinear.Scale(big, big.Rect, img, img.Rect, draw.Src, nil)
 	return big
 }
 
 func TestReadMoney(t *testing.T) {
 	r := rand.New(rand.NewSource(7))
-	for _, scale := range []float64{1, 4.0 / 3, 2} {
+	try := func(name string, h, zoom float64, n int) {
 		ok := 0
-		for i := 0; i < 300; i++ {
+		for i := 0; i < n; i++ {
 			sum := r.Int63n([]int64{10, 1000, 100000, 10000000, 1000000000}[i%5])
-			got, _, saw := readMoney(moneyLine(t, r, sum, scale, true))
+			got, _, saw := readMoney(moneyLine(r, sum, h, zoom, true))
 			if saw == sawMoney && got != sum {
-				t.Fatalf("масштаб %.2f: на экране %d, прочитал %d", scale, sum, got)
+				t.Fatalf("%s: на экране %d, прочитал %d", name, sum, got)
 			}
 			if saw == sawMoney {
 				ok++
 			}
 		}
-		if ok < 200 {
-			t.Errorf("масштаб %.2f: прочитал только %d из 300", scale, ok)
+		if ok < n*99/100 {
+			t.Errorf("%s: прочитал только %d из %d", name, ok, n)
 		}
 	}
+	try("Full HD", 12.14, 1, 500)
+	try("1600 на 900", 10.1, 1, 100)
+	try("2560 на 1440", 16.2, 1, 100)
+	try("4K", 24.3, 1, 100)
+	try("растянутая картинка", 12.14, 1.5, 100)
+
 	// Цена в чужом лоте тоже кончается на «руб.», но слова «Рубль» перед ней нет.
-	if _, _, saw := readMoney(moneyLine(t, r, 357000, 1, false)); saw != sawNothing {
+	if _, _, saw := readMoney(moneyLine(r, 357000, 12.14, 1, false)); saw != sawNothing {
 		t.Fatal("чужая цена принята за баланс")
 	}
 	if _, _, saw := readMoney(image.NewRGBA(image.Rect(0, 0, 640, 360))); saw != sawNothing {
 		t.Fatal("деньги на пустом экране")
+	}
+}
+
+func openPicture(t *testing.T, path string) *image.RGBA {
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	src, err := png.Decode(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := image.NewRGBA(image.Rect(0, 0, src.Bounds().Dx(), src.Bounds().Dy()))
+	draw.Draw(img, img.Rect, src, src.Bounds().Min, draw.Src)
+	return img
+}
+
+// Куски настоящего экрана: строка с деньгами и числа со всеми десятью цифрами.
+func TestRealScreen(t *testing.T) {
+	if sum, _, saw := readMoney(openPicture(t, "testdata/line.png")); saw != sawMoney || sum != 357177 {
+		t.Fatal("настоящая строка", sum, saw)
+	}
+	l := toLum(openPicture(t, "testdata/numbers.png"))
+	list, err := os.ReadFile("testdata/numbers.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := rand.New(rand.NewSource(1))
+	seen := map[rune]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(string(list)), "\n") {
+		var s string
+		var x, y, h float64
+		fmt.Sscan(line, &s, &x, &y, &h)
+		last := x + float64(len(s)-1)*digitDX*h
+		right, pad := int(last+digitDX*h), int(h/3)+1
+		part, ok := l.strip(int(x-.8), int(y)-pad, right, int(math.Ceil(y+h))+pad, int(x), right)
+		if !ok {
+			t.Fatal(s)
+		}
+		for i := 0; i < 5; i++ {
+			// Место задаём неточно, как бывает на самом деле.
+			off := func() float64 { return (r.Float64()*2 - 1) * h / 12 }
+			if sum, _, sure := part.number(place{last + off(), y + off(), h * (1 + (r.Float64()*2-1)*.04)}); !sure || itoa(sum) != s {
+				t.Errorf("на экране %s, прочитал %d, уверен: %v", s, sum, sure)
+			}
+		}
+		for _, c := range s {
+			seen[c] = true
+		}
+	}
+	if len(seen) != 10 {
+		t.Error("проверены не все цифры", seen)
 	}
 }
 

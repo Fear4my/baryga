@@ -38,6 +38,7 @@ type stateView struct {
 	Wallet  walletView     `json:"wallet"`
 	Favs    []favView      `json:"favs"`
 	Alerts  []alert        `json:"alerts"`
+	Blurry  int64          `json:"blurry"` // когда не разобрали деньги на экране, 0 если всё хорошо
 	Config  map[string]any `json:"config"`
 	Now     int64          `json:"now"`
 	Update  updateView     `json:"update"`
@@ -82,7 +83,7 @@ func (a *App) view() stateView {
 	w := a.wallet()
 	v := stateView{App: appVersion, Version: a.version, Demo: a.market.Demo(), NetErr: a.netErr, HookErr: a.hookErr,
 		LastID: a.lastID, LastAt: a.lastAt.UnixMilli(), Fresh: a.fresh, MinP: a.minProfit(),
-		Spend: a.spendable(), Now: now.UnixMilli(), Update: a.up.view(), Deals: []Deal{}, Favs: []favView{}, Alerts: append([]alert{}, a.alerts...)}
+		Spend: a.spendable(), Now: now.UnixMilli(), Update: a.up.view(), Deals: []Deal{}, Favs: []favView{}, Alerts: append([]alert{}, a.alerts...), Blurry: a.blurryAt}
 	switch {
 	case errors.Is(a.fatal, errKey):
 		v.Problem = "key"
@@ -168,7 +169,7 @@ func (a *App) view() stateView {
 		"hasWebhook": c.Webhook != "", "discordOn": c.DiscordOn, "minPercent": c.MinPercent, "minProfit": c.MinProfit,
 		"auto": c.Auto, "either": c.Either, "fee": c.Fee, "reserve": c.Reserve, "days": c.Days, "minSales": c.MinSales,
 		"off": append([]string{}, c.Off...), "gearRanks": append([]string{}, c.GearRanks...), "artRanks": append([]string{}, c.ArtRanks...), "banned": append([]string{}, c.Banned...), "paint": c.Paint, "sound": c.Sound, "paused": c.Paused, "background": c.Background, "copy": c.Copy,
-		"hasOverlay": a.over != nil, "overlay": c.Overlay, "overlayKey": c.OverlayKey, "overlayKeys": overlayKeys, "readMoney": c.ReadMoney, "overlayErr": ""}
+		"hasOverlay": a.over != nil, "overlay": c.Overlay, "overlayKey": c.OverlayKey, "overlayZoom": c.OverlayZoom, "overlayKeys": overlayKeys, "readMoney": c.ReadMoney, "overlayErr": ""}
 	if a.over != nil {
 		v.Config["overlayErr"] = a.over.problem()
 	}
@@ -405,6 +406,16 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 			reply(w, a.view())
 		case "events":
 			s.events(w, r)
+		case "blurry":
+			a.mu.Lock()
+			b := a.blurry
+			a.mu.Unlock()
+			if len(b) == 0 {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "image/png")
+			w.Write(b)
 		case "item":
 			id := r.URL.Query().Get("id")
 			if itemByID[id] == nil {

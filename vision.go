@@ -13,9 +13,10 @@ import (
 
 // Читает деньги с картинки экрана, когда открыт инвентарь.
 //
-// На экране ищется строка «Рубль | 357 177 руб.». Буквы и цифры сравниваются
-// с образцами из файла vision/glyphs.png. Если хоть что-то непохоже, строка
-// пропускается: лучше не обновить баланс, чем показать неправильный.
+// На экране ищется строка «Рубль | 357 177 руб.»: буквы сравниваются с
+// образцами из файла vision/glyphs.png, а цифры читает digits.go. Если есть
+// сомнения, строка пропускается: лучше не обновить баланс, чем показать
+// неправильный.
 
 //go:embed vision/glyphs.png
 var glyphPNG []byte
@@ -355,57 +356,7 @@ func guess(s sample, among string) (rune, float64, float64) {
 	return ch, best, next
 }
 
-// Цифры в игре почти как на электронных часах: у шестёрки нет палочки справа
-// сверху, у девятки слева снизу. Так их и перепроверяем, ведь на маленькой
-// картинке 6, 8 и 9 похожи.
-// Порядок: слева сверху, справа сверху, слева снизу, справа снизу.
-// 1 палочка есть, 0 её нет, -1 не смотрим: у этой цифры место спорное.
-var sticks = map[rune][4]int{
-	'0': {1, 1, -1, 1}, '2': {0, 1, -1, 0}, '3': {0, 1, 0, 1}, '5': {1, -1, 0, 1},
-	'6': {1, 0, 1, 1}, '8': {1, 1, 1, 1}, '9': {1, 1, 0, 1},
-}
-var stickEdge = [4]float64{.47, .43, .62, .40}
-
-func (l lum) stick(b blob, left bool, from, to float64) float64 {
-	x0, x1 := b.x, b.x+max(int(math.Round(float64(b.w)*.34)), 2)
-	if !left {
-		x0, x1 = b.x+b.w-(x1-x0), b.x+b.w
-	}
-	best := 0.0
-	for x := x0; x < x1; x++ {
-		s, n := 0.0, 0.0
-		for y := b.y; y < b.y+b.h; y++ {
-			if k := (float64(y-b.y) + .5) / float64(b.h); k >= from && k <= to {
-				s += float64(l.p[y*l.w+x]) - b.bg
-				n++
-			}
-		}
-		if n > 0 {
-			best = math.Max(best, s/n)
-		}
-	}
-	return best / math.Max(b.top-b.bg, 1)
-}
-
-// agree проверяет, что палочки у цифры на своих местах.
-func (l lum) agree(b blob, ch rune) bool {
-	want, ok := sticks[ch]
-	if !ok {
-		return true
-	}
-	got := [4]float64{l.stick(b, true, .31, .41), l.stick(b, false, .31, .41), l.stick(b, true, .60, .70), l.stick(b, false, .60, .70)}
-	for i, w := range want {
-		if w == 1 && got[i] < stickEdge[i] || w == 0 && got[i] > stickEdge[i] {
-			return false
-		}
-	}
-	return true
-}
-
-const (
-	sureLetter = 0.62
-	sureDigit  = 0.55
-)
+const sureLetter = 0.62
 
 type sight int
 
@@ -422,30 +373,25 @@ func readMoney(img *image.RGBA) (int64, image.Rectangle, sight) {
 	for _, b := range l.findBlobs(6, 60) {
 		blobs = append(blobs, l.pieces(b)...)
 	}
-	sort.Slice(blobs, func(i, j int) bool { return blobs[i].x < blobs[j].x })
 	is := func(b blob, ch string) bool {
 		_, d, _ := guess(l.look(b), ch)
 		return d < sureLetter
 	}
 	near := func(a, b int, tol float64) bool { return math.Abs(float64(a-b)) <= tol }
-	// right находит соседа справа на той же строке.
-	right := func(b blob, gap float64, base int, tol float64) (blob, bool) {
-		for _, c := range blobs {
-			if d := float64(c.x - b.x - b.w); d >= -1 && d <= gap && near(c.y+c.h, base, tol) && c.h > 4 {
-				return c, true
-			}
-		}
-		return blob{}, false
-	}
-	left := func(b blob, gap float64, base int, tol float64) (blob, bool) {
+	// beside находит ближайшего соседа слева (-1) или справа (1), стоящего на той же линии.
+	beside := func(b blob, side int, gap float64, base int, tol float64) (blob, bool) {
 		var out blob
-		ok := false
+		best := gap + 1
 		for _, c := range blobs {
-			if d := float64(b.x - c.x - c.w); d >= -1 && d <= gap && near(c.y+c.h, base, tol) && (!ok || c.x > out.x) {
-				out, ok = c, true
+			d := float64(c.x - b.x - b.w)
+			if side < 0 {
+				d = float64(b.x - c.x - c.w)
+			}
+			if d >= -1 && d <= gap && d < best && near(c.y+c.h, base, tol) && c.h > 4 {
+				out, best = c, d
 			}
 		}
-		return out, ok
+		return out, best <= gap
 	}
 	for _, b := range blobs {
 		// «б» в «руб.» высотой с цифру, перед ней «у» и «р», которые свисают вниз.
@@ -456,84 +402,30 @@ func readMoney(img *image.RGBA) (int64, image.Rectangle, sight) {
 		base := b.y + b.h
 		low := base + int(math.Round(H*.27))
 		tol := math.Max(H*.12, 1.5)
-		u, ok := left(b, H*.45, low, tol*1.3)
+		u, ok := beside(b, -1, H*.45, low, tol*1.3)
 		if !ok || !is(u, "у") {
 			continue
 		}
-		p, ok := left(u, H*.45, low, tol*1.3)
+		p, ok := beside(u, -1, H*.45, low, tol*1.3)
 		if !ok || !is(p, "р") {
 			continue
 		}
-		// Цифры влево от «руб.»
-		var digits []blob
-		var gaps []float64
-		cur := p
-		gap := H * 1.1
-		for len(digits) < 14 {
-			d, ok := left(cur, gap, base, tol)
-			if !ok || !near(d.h, b.h, H*.18+1) || float64(d.w) > H*3.6 {
-				break
-			}
-			ps := l.pieces(d)
-			for i := len(ps) - 1; i >= 0; i-- {
-				digits = append(digits, ps[i])
-				gaps = append(gaps, float64(cur.x-ps[i].x-ps[i].w))
-				cur = ps[i]
-			}
-			if len(ps) == 0 {
-				break
-			}
-			gap = H * .85
-		}
-		if len(digits) == 0 || len(digits) > 14 {
-			continue
-		}
-		var sum, pow int64 = 0, 1
-		good := true
-		for _, d := range digits {
-			ch, d1, d2 := guess(l.look(d), "0123456789")
-			if d1 > sureDigit || d2-d1 < 0.04 || !l.agree(d, ch) {
-				good = false
-			}
-			sum += int64(ch-'0') * pow
-			pow *= 10
-		}
-		// Пробелы стоят через каждые три цифры. Если нет, какую-то цифру потеряли.
-		if good && len(digits) > 3 {
-			var in, between []float64
-			for i := 1; i < len(digits); i++ {
-				if i%3 == 0 {
-					between = append(between, gaps[i])
-				} else {
-					in = append(in, gaps[i])
-				}
-			}
-			sort.Float64s(in)
-			sort.Float64s(between)
-			if len(in) > 0 && in[len(in)-1] >= between[0] {
-				good = false
-			}
-		}
 		// Слева должно стоять слово «Рубль», иначе это чья-то цена, а не твой счёт.
-		first := digits[len(digits)-1]
-		word := false
 		for _, r := range blobs {
-			if d := float64(first.x - r.x); d < H*2.6 || d > H*6 || !near(r.y+r.h, base, tol) || !near(r.h, b.h, H*.18+1) || !is(r, "Р") {
+			if d := float64(p.x - r.x); d < H*4 || d > H*24 || !near(r.y+r.h, base, tol) || !near(r.h, b.h, H*.18+1) || !is(r, "Р") {
 				continue
 			}
-			u2, ok1 := right(r, H*.45, low, tol*1.3)
-			if !ok1 || !is(u2, "у") {
+			u2, ok := beside(r, 1, H*.45, low, tol*1.3)
+			if !ok || !is(u2, "у") {
 				continue
 			}
-			if b2, ok2 := right(u2, H*.45, base, tol); ok2 && is(b2, "б") {
-				word = true
-				first = r
-				break
+			if b2, ok := beside(u2, 1, H*.45, base, tol); !ok || !is(b2, "б") {
+				continue
 			}
-		}
-		if word {
-			at := image.Rect(first.x, b.y, b.x+b.w, low)
-			if !good {
+			at := image.Rect(r.x, b.y, b.x+b.w, low)
+			sum, from, sure := l.number(float64(p.x), float64(base), H)
+			// Перед первой цифрой остаётся место ровно под конец слова «Рубль».
+			if d := from - float64(r.x); !sure || d < H*2.6 || d > H*6 {
 				return 0, at, sawBlurry
 			}
 			return sum, at, sawMoney

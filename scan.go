@@ -60,6 +60,8 @@ type App struct {
 	lim      *limiter
 	cancel   context.CancelFunc
 	itemTTL  map[string]*itemPage
+	blurry   []byte // картинка строки с деньгами, которую не разобрали; живёт только в памяти
+	blurryAt int64
 	drops    []drop // сколько и когда ушло со счёта, по данным с экрана
 	up       updater
 	over     overlayer   // окошко поверх игры, nil если его нет

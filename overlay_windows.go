@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"image"
+	"image/png"
 	"runtime"
 	"strings"
 	"sync"
@@ -122,7 +124,8 @@ type overlayWin struct {
 	hits       []hit
 	shown      bool
 	on         bool
-	scale      float64
+	dpi        float64 // масштаб экрана в Windows
+	scale      float64 // он же вместе с размером, который выбрал человек
 	w, h       int
 	mon        rect
 	x, y       int32
@@ -155,6 +158,7 @@ type moneyRead struct {
 	full bool // смотрели весь экран по нажатию клавиши
 	mon  rect
 	game uintptr
+	pic  []byte // строка, которую не разобрали
 }
 
 func startOverlay(a *App, page func()) overlayer {
@@ -283,6 +287,7 @@ func (o *overlayWin) setup() {
 	o.err = err
 	o.mu.Unlock()
 	if o.shown {
+		o.put()
 		o.paint(true)
 	}
 }
@@ -399,15 +404,21 @@ func (o *overlayWin) place() {
 	call(user32, "GetMonitorInfoW", mon, uintptr(unsafe.Pointer(&mi)))
 	o.mon = mi.monitor
 	var dx, dy uint32
-	o.scale = 1
+	o.dpi = 1
 	if shcore.NewProc("GetDpiForMonitor").Find() == nil {
 		call(shcore, "GetDpiForMonitor", mon, 0, uintptr(unsafe.Pointer(&dx)), uintptr(unsafe.Pointer(&dy)))
 		if dx >= 96 {
-			o.scale = float64(dx) / 96
+			o.dpi = float64(dx) / 96
 		}
 	}
+	o.put()
+}
+
+// put ставит окошко на его место с учётом размера.
+func (o *overlayWin) put() {
 	o.app.mu.Lock()
 	x, y, moved := o.app.cfg.OverlayX, o.app.cfg.OverlayY, o.app.cfg.OverlayMoved
+	o.scale = o.dpi * float64(o.app.cfg.OverlayZoom) / 100
 	o.app.mu.Unlock()
 	if !moved {
 		x, y = int(o.mon.r-o.mon.l)-int((overW+24)*o.scale), int(90*o.scale)
@@ -541,6 +552,31 @@ func (o *overlayWin) act(h hit) {
 		o.m.sell = true
 	case "page":
 		o.page()
+	case "smaller", "bigger":
+		step := 10
+		if h.action == "smaller" {
+			step = -10
+		}
+		o.app.mu.Lock()
+		c := o.app.cfg
+		c.OverlayZoom += step
+		c.clamp()
+		zoom := c.OverlayZoom
+		o.app.bump()
+		o.app.mu.Unlock()
+		// Кнопка остаётся под курсором, чтобы можно было нажать несколько раз подряд.
+		x, y, was := o.x, o.y, o.scale
+		o.put()
+		mid := h.r.Min.Add(h.r.Max).Div(2)
+		o.x = x + int32(float64(mid.X)*(1-o.scale/was))
+		o.y = y + int32(float64(mid.Y)*(1-o.scale/was))
+		o.app.mu.Lock()
+		if c.OverlayMoved {
+			c.OverlayX, c.OverlayY = int(o.x-o.mon.l), int(o.y-o.mon.t)
+		}
+		o.app.save()
+		o.app.mu.Unlock()
+		o.say("Размер окошка " + itoa(int64(zoom)) + "%")
 	case "pick":
 		o.m.sel = h.arg
 		for _, d := range o.m.st.Deals {
@@ -646,7 +682,15 @@ func (o *overlayWin) scanMoney() {
 	game := call(user32, "GetForegroundWindow")
 	go func() {
 		sum, at, saw := readMoney(img)
-		o.money <- moneyRead{sum, at, saw, true, mon, game}
+		r := moneyRead{sum: sum, at: at, saw: saw, full: true, mon: mon, game: game}
+		if saw == sawBlurry {
+			h := at.Dy()
+			var b bytes.Buffer
+			if png.Encode(&b, img.SubImage(at.Inset(-h).Intersect(img.Rect))) == nil {
+				r.pic = b.Bytes()
+			}
+		}
+		o.money <- r
 	}()
 }
 
@@ -690,7 +734,7 @@ func (o *overlayWin) peekMoney() {
 	game := o.game
 	go func() {
 		sum, r, saw := readMoney(img)
-		o.money <- moneyRead{sum, r.Add(area.Min), saw, false, mon, game}
+		o.money <- moneyRead{sum: sum, at: r.Add(area.Min), saw: saw, mon: mon, game: game}
 	}()
 }
 
@@ -710,7 +754,11 @@ func (o *overlayWin) takeMoney() {
 	case sawBlurry:
 		if r.full {
 			logf("деньги на экране вижу, цифры не разобрал")
-			o.say("Вижу строку с деньгами, но цифры не разобрал")
+			o.app.mu.Lock()
+			o.app.blurry, o.app.blurryAt = r.pic, time.Now().UnixMilli()
+			o.app.bump()
+			o.app.mu.Unlock()
+			o.say("Цифры не разобрал, загляни на страницу")
 			o.paint(true)
 		}
 		return

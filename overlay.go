@@ -204,15 +204,19 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 	if m.st.Demo {
 		c.text(94, 33, "демо, цены выдуманы", "text", 14, t.inkdim)
 	}
-	x := float64(overW - 48)
+	x := float64(overW - 110)
 	if m.st.Wallet.Known {
 		w := c.right(x, 33, num(m.st.Wallet.Balance), "tight", 25, t.ink)
 		if !m.st.Demo {
 			c.right(x-w-9, 32, "в кармане", "text", 14, t.inkdim)
 		}
 	}
+	c.text(overW-95, 32, "−", "text", 24, t.inkdim)
+	c.text(overW-66, 32, "+", "text", 24, t.inkdim)
 	c.text(overW-31, 33, "×", "text", 26, t.inkdim)
-	zone(0, 0, overW-44, head, "drag", "")
+	zone(0, 0, overW-104, head, "drag", "")
+	zone(overW-104, 0, 30, head-6, "smaller", "")
+	zone(overW-74, 0, 30, head-6, "bigger", "")
 	zone(overW-44, 0, 44, head-6, "hide", "")
 
 	// Вкладки

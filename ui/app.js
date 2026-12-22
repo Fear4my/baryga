@@ -210,6 +210,7 @@ function row(d) {
     <span class="r"><span class="win">+${short(d.profit)}</span><br><span class="sub num">${pct(d.percent)}</span></span>
     <span class="r dim num">${d.hours < 1 ? '&lt;1' + nb + 'ч' : dur(d.hours)}</span></button>`;
 }
+const blurryHTML = () => `<div class="group blur"><p><strong>Вижу строку с деньгами, но цифры не разобрал.</strong> Впиши баланс наверху, а эту картинку скинь тому, от кого у тебя Барыга: по ней можно научить её читать.</p><img src="/api/blurry?t=${S.blurry}" alt="Строка с деньгами, вырезанная с экрана"></div>`;
 function paintDeals() {
   if (main.dataset.v !== 'deals') {
     main.dataset.v = 'deals';
@@ -256,6 +257,7 @@ function paintDeals() {
     h = (known ? '' : h) + (F.q || F.cat ? `<div class="empty"><h2>По фильтру пусто</h2><p><button class="link" data-act="clear">Сбросить фильтр</button></p></div>`
       : `<div class="empty"><h2>Ищу выгодные лоты</h2><p>Обхожу аукцион предмет за предметом. Первые находки обычно появляются за пару минут.</p></div>`);
   }
+  if (S.blurry) h = blurryHTML() + h;
   const list = $('#list');
   if (list.dataset.h !== h) {
     const f = document.activeElement, k = list.contains(f) ? f.dataset.key : null;
@@ -425,6 +427,8 @@ function setupHTML() {
   ${c.hasOverlay ? `<div class="set"><h2>Окошко поверх игры</h2><div class="body">
     ${tick('overlay', c.overlay, 'Показывать лучшие лоты поверх Сталзоны по клавише')}
     ${c.overlay ? `<div class="f"><label for="ok">Клавиша</label><select class="in" id="ok" data-ok>${c.overlayKeys.map(k => `<option${k === c.overlayKey ? ' selected' : ''}>${k}</option>`).join('')}</select></div>${c.overlayErr ? `<p class="err">${esc(c.overlayErr)}</p>` : ''}
+    ${c.overlay ? `<div class="f"><label for="oz">Размер окошка</label><select class="in" id="oz" data-oz>${[...new Set([60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200, c.overlayZoom])].sort((a, b) => a - b).map(z => `<option value="${z}"${z === c.overlayZoom ? ' selected' : ''}>${z}%</option>`).join('')}</select><span class="dim">или кнопки − и + на самом окошке</span></div>` : ''}
+    ${S.blurry ? blurryHTML() : ''}
     ${c.overlay ? tick('readMoney', c.readMoney, 'Самому смотреть, сколько у меня денег, когда открыт инвентарь') + (c.readMoney ? `<p class="dim">Первый раз открой в игре инвентарь и нажми ${esc(c.overlayKey)}, чтобы я запомнил место. Дальше баланс обновляется сам, стоит заглянуть в инвентарь. Я смотрю только на картинку экрана: снимки не сохраняю и никуда не отправляю.</p>` : '') : ''}
     <p class="dim">Игра должна идти в окне без рамок. Окошко можно перетащить за шапку, клик по лоту копирует его название. В саму игру программа не лезет.</p>` : ''}</div></div>` : ''}
   <div class="set"><h2>Как работать</h2><div class="body">
@@ -638,6 +642,7 @@ document.addEventListener('submit', e => {
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.dataset.c) return cfg({ [t.dataset.c]: t.checked }).then(late);
+  if ('oz' in t.dataset) return cfg({ overlayZoom: +t.value });
   if ('ok' in t.dataset) return cfg({ overlayKey: t.value }).then(late);
   if (t.dataset.cat) return cfg({ off: [...main.querySelectorAll('[data-cat]')].filter(x => !x.checked).map(x => x.dataset.cat) });
   if (t.dataset.n) {
