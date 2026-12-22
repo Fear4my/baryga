@@ -33,6 +33,7 @@ type itemState struct {
 	deepAt   time.Time
 	deepCov  float64
 	farm     farmPrice
+	crate    casePrice // если вещь из кейса
 	cheapest int64
 }
 
@@ -146,6 +147,10 @@ func (a *App) restart() {
 		for _, id := range slices.Concat(farmList, stashList) {
 			m.ensure(id)
 		}
+		caseOnce.Do(loadCases)
+		for _, c := range caseItems {
+			m.ensure(c.id)
+		}
 	}
 	ids := a.market.Universe()
 	if ids == nil {
@@ -258,6 +263,10 @@ func (a *App) next() *itemState {
 	farm := map[string]bool{}
 	for _, id := range slices.Concat(farmList, stashList) {
 		farm[id] = a.farmed(id)
+	}
+	caseOnce.Do(loadCases)
+	for _, c := range caseItems {
+		farm[c.id] = !a.banned(c.id)
 	}
 	cash := int64(0)
 	if w := a.wallet(); w.Known {
@@ -488,6 +497,9 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int) error {
 	a.sharpen(s, now)
 	if farm {
 		s.farm = farmOf(s.id, lots, s.long(), now)
+	}
+	if inCases(s.id) && !s.deepAt.IsZero() {
+		s.crate = caseOf(s.id, lots, s.long(), now)
 	}
 	s.perDay = float64(len(sales)) / math.Max(covered, 1.0/24)
 	a.lastID, a.lastAt = s.id, now

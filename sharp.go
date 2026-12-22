@@ -48,13 +48,16 @@ func (a *App) farmed(id string) bool {
 
 // wantsDeep говорит, что предмету нужна длинная история.
 func (a *App) wantsDeep(id string) bool {
-	return a.farmed(id) || (a.cfg.SharpOn && catOf(id) == "art" && !a.skip(id))
+	return a.farmed(id) || inCases(id) || (a.cfg.SharpOn && catOf(id) == "art" && !a.skip(id))
 }
 
 // fetchDeep читает историю за две недели. Заточенные артефакты продаются
 // редко, поэтому их читаем подряд. Бартер продаётся тысячами, там берём
 // страницы через всё большие промежутки: для обычной цены этого хватает.
 func fetchDeep(ctx context.Context, m Market, id string, jump bool) ([]Sale, float64, error) {
+	if inCases(id) {
+		return fetchSales(ctx, m, id, caseDays, 10)
+	}
 	if !jump {
 		return fetchSales(ctx, m, id, deepDays, 8)
 	}

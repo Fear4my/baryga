@@ -57,7 +57,7 @@ func (a *App) setWebhook(ctx context.Context, hook string) (string, error) {
 		if !validWebhook(hook) {
 			return "", errors.New("Это не ссылка вебхука. Она начинается с https://discord.com/api/webhooks/")
 		}
-		if err := sendDiscord(ctx, hook, "Барыга на связи. Сюда будут падать выгодные лоты.", nil); err != nil {
+		if err := sendDiscord(ctx, hook, "Барыч на связи. Сюда будут падать выгодные лоты.", nil); err != nil {
 			return "", err
 		}
 	}
@@ -285,7 +285,7 @@ func (a *App) sell(n, price int64) (string, error) {
 	return "", errors.New("Такой покупки нет")
 }
 
-// own записывает покупку, сделанную без подсказки Барыги. Баланс не трогаем:
+// own записывает покупку, сделанную без подсказки Барыча. Баланс не трогаем:
 // эти деньги уже потрачены.
 func (a *App) own(id string, q, p int, amount, price, goal int64) (string, error) {
 	it := itemByID[id]

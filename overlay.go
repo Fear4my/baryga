@@ -277,7 +277,7 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 	c.box(1, 1, overW-2, head-1, 8, t.lime)
 	c.box(1, head-12, overW-2, 12, 0, t.lime)
 	c.box(1, head-8, overW-2, 2, 0, t.wall)
-	c.text(16, 34, "Барыга", "tight", 27, t.ink)
+	c.text(16, 34, "Барыч", "tight", 27, t.ink)
 	if m.st.Demo {
 		c.text(94, 33, "демо, цены выдуманы", "text", 14, t.inkdim)
 	}
@@ -434,7 +434,7 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 		} else if m.tab == tabSharp {
 			a, b1, b2 = "Пока не вижу, что точить", "На первый обход уходит минут десять,", "потом появятся артефакты под заточку."
 		} else if m.st.Problem != "" {
-			a, b1, b2 = "Аукцион не отвечает", "Загляни на страницу Барыги,", "там написано, что случилось."
+			a, b1, b2 = "Аукцион не отвечает", "Загляни на страницу Барыча,", "там написано, что случилось."
 		} else {
 			var near *Deal
 			for i, d := range m.st.Deals {

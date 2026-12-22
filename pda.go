@@ -673,7 +673,7 @@ func (t *textFont) names() []pdaName {
 		add(it.Name, it.ID, 0)
 		if it.Cat == "art" || it.Cat == "weapon" || it.Cat == "armor" {
 			for n := 1; n <= 15; n++ {
-				add(it.Name+" +"+itoa(int64(n)), it.ID, n)
+				add(it.Name+" | +"+itoa(int64(n)), it.ID, n) // так пишет игра
 			}
 		}
 	}

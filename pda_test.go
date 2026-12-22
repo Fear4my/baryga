@@ -36,6 +36,14 @@ func TestReadLots(t *testing.T) {
 			t.Errorf("лот %d: прочитал %s %+v, а там %s %+v", i+1, nameOf(l.IDs[0]), l, names[i], w)
 		}
 	}
+	// А здесь среди лотов есть заточенный, игра пишет его «Харя | +15».
+	page, _ = readLots(openPicture(t, "testdata/lots2.png"))
+	if page.Rows != 9 || len(page.Lots) != 9 || page.Money != 428837 {
+		t.Fatal(page.Rows, len(page.Lots), page.Money)
+	}
+	if l := page.Lots[1]; nameOf(l.IDs[0]) != "Харя" || l.Plus != 15 || l.Rank != 3 || l.Price != 4000000 || l.Amount != 1 || l.Left != at(47, 56, 15) {
+		t.Errorf("заточенный: %+v", l)
+	}
 	if _, ok := readLots(openPicture(t, "testdata/line.png")); ok {
 		t.Error("лоты нашлись в инвентаре")
 	}
@@ -123,7 +131,7 @@ func TestReadLotsAnySize(t *testing.T) {
 				}
 				name := nameOf(l.IDs[0])
 				if l.Plus > 0 {
-					name += " +" + itoa(int64(l.Plus))
+					name += " | +" + itoa(int64(l.Plus))
 				}
 				if name != lots[j].name || inks[l.Rank] != lots[j].ink || l.Left != parseLeft(lots[j].left) {
 					t.Errorf("масштаб %.2f: на экране %+v, прочитал %s %+v", k, lots[j], name, l)

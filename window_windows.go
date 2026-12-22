@@ -11,7 +11,7 @@ import (
 func fatalBox(msg string) {
 	logf("%s", msg)
 	t, _ := syscall.UTF16PtrFromString(msg)
-	c, _ := syscall.UTF16PtrFromString("Барыга")
+	c, _ := syscall.UTF16PtrFromString("Барыч")
 	syscall.NewLazyDLL("user32.dll").NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(t)), uintptr(unsafe.Pointer(c)), 0x10)
 }
 

@@ -200,7 +200,7 @@ function banner() {
   const b = $('#banner');
   let h = '', bad = false;
   const up = S.update;
-  if (lost === 'quit') h = '<strong>Барыга выключена.</strong> Вкладку можно закрыть. Чтобы вернуться, запусти Baryga.exe.';
+  if (lost === 'quit') h = '<strong>Барыч выключен.</strong> Вкладку можно закрыть. Чтобы вернуться, запусти Baryga.exe.';
   else if (up.busy || lost && up.found && updating) h = lost ? '<strong>Ставлю новую версию и перезапускаюсь…</strong>' : `<strong>Качаю версию ${esc(up.found)}, готово ${up.percent}%</strong>`;
   else if (lost) { bad = true; h = lost === 'old' ? 'Эта вкладка осталась от прошлого раза. Закрой её и запусти Baryga.exe.' : 'Программа закрыта. Запусти Baryga.exe, и всё продолжится.'; }
   else if (S.problem === 'key') { bad = true; h = 'Аукцион не принял ключ. <button class="link" data-go="setup">Вставить заново</button>'; }
@@ -240,7 +240,7 @@ function row(d) {
     <span class="r"><span class="win">+${short(d.profit)}</span><br><span class="sub num">${pct(d.percent)}</span></span>
     <span class="r dim num">${d.hours < 1 ? '&lt;1' + nb + 'ч' : dur(d.hours)}</span></button>`;
 }
-const blurryHTML = () => S.badLots ? `<div class="group blur"><p><strong>Не разобрал твои лоты: ${num(S.badLots)}.</strong> Наведи курсор куда-нибудь в сторону от списка и нажми ${esc(S.config.overlayKey)} ещё раз. Если не поможет, скинь эту картинку тому, от кого у тебя Барыга.</p><img src="/api/blurry?t=${S.blurry}" alt="Список лотов, вырезанный с экрана"></div>` : `<div class="group blur"><p><strong>Вижу строку с деньгами, но цифры не разобрал.</strong> Впиши баланс наверху, а эту картинку скинь тому, от кого у тебя Барыга: по ней можно научить её читать.</p><img src="/api/blurry?t=${S.blurry}" alt="Строка с деньгами, вырезанная с экрана"></div>`;
+const blurryHTML = () => S.badLots ? `<div class="group blur"><p><strong>Не разобрал твои лоты: ${num(S.badLots)}.</strong> Наведи курсор куда-нибудь в сторону от списка и нажми ${esc(S.config.overlayKey)} ещё раз. Если не поможет, скинь эту картинку тому, от кого у тебя Барыч.</p><img src="/api/blurry?t=${S.blurry}" alt="Список лотов, вырезанный с экрана"></div>` : `<div class="group blur"><p><strong>Вижу строку с деньгами, но цифры не разобрал.</strong> Впиши баланс наверху, а эту картинку скинь тому, от кого у тебя Барыч: по ней можно научить её читать.</p><img src="/api/blurry?t=${S.blurry}" alt="Строка с деньгами, вырезанная с экрана"></div>`;
 function paintDeals() {
   if (main.dataset.v !== 'deals') {
     main.dataset.v = 'deals';
@@ -372,7 +372,7 @@ function paintCheck() {
 function paintPage() {
   main.dataset.v = view;
   const old = main.firstElementChild, y = old && old.dataset.p === view ? old.scrollTop : 0;
-  main.innerHTML = `<div class="page scroll" data-p="${view}">${{ farm: farmHTML, watch: watchHTML, stock: stockHTML, setup: setupHTML }[view]()}</div>`;
+  main.innerHTML = `<div class="page scroll" data-p="${view}">${{ farm: farmHTML, cases: casesHTML, watch: watchHTML, stock: stockHTML, setup: setupHTML }[view]()}</div>`;
   main.firstElementChild.scrollTop = y;
   if ($('#pick')) bindPick();
   if (view === 'stock' && S.wallet.capital.length > 1) capitalChart();
@@ -397,6 +397,29 @@ function farmHTML() {
     <div class="seg" role="group" aria-label="Порядок"><button data-fsort="up" aria-pressed="${farmSort === 'up'}">Сильнее подорожало</button><button data-fsort="cost" aria-pressed="${farmSort === 'cost'}">Дороже стоит</button></div>
     <section><h2>Бартер</h2>${table(S.farmAll, c.farmList)}</section>
     <section><h2>Тайники</h2>${word}${table(S.stash, c.stashList)}</section>`;
+}
+// Вещи из кейсов: где цена сейчас между низом и верхом за последние месяцы.
+const CASEW = { buy: ['up', 'Сейчас дёшево, можно брать'], sell: ['hit', 'Сейчас на верху, продавай'], wait: ['dim', 'Дёшево, но ещё падает'], flat: ['dim', 'Стоит ровно'], few: ['dim', 'Мало продаж'], '': ['dim', 'Посередине'] };
+function spark(ps) {
+  if (ps.length < 2) return '';
+  const W = 150, H = 40, v = ps.map(p => p.v), lo = Math.min(...v), hi = Math.max(...v), t0 = ps[0].t, t1 = ps[ps.length - 1].t;
+  const xy = ps.map(p => [3 + (p.t - t0) / (t1 - t0) * (W - 8), 4 + (hi - p.v) / (hi - lo || 1) * (H - 8)].map(n => n.toFixed(1)).join(' '));
+  return `<svg class="spark" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Цена за ${Math.round((t1 - t0) / 864e5)} дней"><path d="M${xy.join('L')}" fill="none" stroke="var(--cash)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="${xy[xy.length - 1].split(' ')[0]}" cy="${xy[xy.length - 1].split(' ')[1]}" r="3.5" fill="var(--cash)"/></svg>`;
+}
+function casesHTML() {
+  const day = t => { const s = new Date(t).toLocaleDateString('ru', { day: 'numeric', month: 'long', timeZone: 'UTC' }); return (s.startsWith('2 ') ? 'со ' : 'с ') + s; }, known = S.cases.filter(c => c.now || c.points.length), wait = S.cases.length - known.length;
+  const rows = known.map(c => {
+    const [cls, word] = CASEW[c.verdict] || CASEW[''], ok = c.high > c.low && c.verdict !== 'few';
+    return `<tr data-farm-id="${esc(c.id)}"><td><div class="who">${slot(c.id, -1)}<div><button class="name" data-act="openfarm">${esc(nameOf(c.id))}</button><div class="sub">${c.in ? 'Сейчас' : 'Был'} в ${{ 'Особый': 'Особом', 'Передовой': 'Передовом' }[c.case]} кейсе ${day(c.from)}</div></div></div></td>
+      <td><span class="${cls}">${word}</span></td><td><b>${c.now ? rub(c.now) : ''}</b>${ok && Math.abs(c.trend) >= 2 ? `<div class="sub dim">за неделю ${c.trend > 0 ? '+' : '−'}${pct(Math.abs(c.trend))}</div>` : ''}</td>
+      <td>${ok ? `<div class="range" role="img" aria-label="От ${rub(c.low)} до ${rub(c.high)}"><i style="left:${(c.pos * 100).toFixed(1)}%"></i></div><div class="ends"><span>${brief(c.low)}</span><span>${brief(c.high)}</span></div>` : ''}</td>
+      <td>${ok ? spark(c.points) : ''}</td><td>${ok ? c.gain > 0 ? `<span class="up">${plus(c.gain)}</span>` : '<span class="dim">не выйдет</span>' : ''}</td></tr>`;
+  }).join('');
+  return `<h1>Кейсы</h1><p class="lead">Вещи из Особого и Передового кейсов. Пока вещь лежит в кейсе, её много и она дешевеет, а когда кейс меняют, она обычно дорожает. Смотрю цену за последние месяцы: бери внизу, продавай наверху.</p>
+    ${rows ? `<div class="wide-t"><table class="cases"><thead><tr><th>Предмет</th><th></th><th>Берут сейчас</th><th>Низ и верх</th><th>Как менялась</th><th>Купить сейчас,<br>продать на верху</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}
+    ${wait ? `<p class="dim">${rows ? 'Ещё читаю историю' : 'Читаю историю цен, это займёт несколько минут'}: ${wait} ${plural(wait, 'вещь', 'вещи', 'вещей')}.</p>` : ''}
+    ${S.noCase.length ? `<p class="dim">Пока не могу следить: ${S.noCase.map(esc).join(', ')}. В официальной базе предметов этого ещё нет.</p>` : ''}
+    <p class="dim">Прошлые взлёты не обещают новых: состав кейса выбирают разработчики.</p>`;
 }
 function watchHTML() {
   const rows = S.favs.map(f => {
@@ -543,7 +566,7 @@ function setupHTML() {
     <p class="dim">Игра должна идти в окне без рамок. Окошко можно перетащить за шапку, клик по лоту копирует его название. В саму игру программа не лезет.</p>` : ''}</div></div>` : ''}
   <div class="set"><h2>Как работать</h2><div class="body">
     ${tick('copy', c.copy, 'Копировать название, когда нажимаю на лот')}
-    ${c.hasOverlay && c.overlay ? `<p class="dim">Вкладку можно закрыть: Барыга продолжит искать, а её значок останется у часов. Нажми на него, чтобы вернуть страницу. Чтобы выключить совсем, нажми на значок правой кнопкой.</p></div></div>` : `${tick('background', c.background, 'Искать дальше, даже если вкладка закрыта')}
+    ${c.hasOverlay && c.overlay ? `<p class="dim">Вкладку можно закрыть: Барыч продолжит искать, а его значок останется у часов. Нажми на него, чтобы вернуть страницу. Чтобы выключить совсем, нажми на значок правой кнопкой.</p></div></div>` : `${tick('background', c.background, 'Искать дальше, даже если вкладка закрыта')}
     <p class="dim">${c.background ? 'Вкладку можно закрыть, чтобы браузер не ел память: лоты будут приходить в Дискорд. Открыть снова: запусти Baryga.exe. Выключить совсем: кнопка в самом низу.' : 'Сейчас программа закрывается сама через полторы минуты после вкладки.'}</p></div></div>`}
   <div class="set"><h2>Обновления</h2><div class="body"><p>Сейчас стоит версия ${esc(S.app)}.</p>${S.update.can ? `<div class="f"><button class="btn${S.update.found ? '' : ' sec'}" data-act="${S.update.found ? 'update' : 'check'}">${S.update.found ? 'Обновить до ' + esc(S.update.found) : 'Проверить обновления'}</button></div>` : ''}</div></div>
   <div class="set"><h2>Цвет стен</h2><div class="body"><div class="paints">${Object.entries(PAINTS).map(([k, [n, h]]) => `<button data-paint-set="${k}" aria-pressed="${c.paint === k}"><i style="--c:${h}"></i>${n}</button>`).join('')}</div></div></div>`;
@@ -560,7 +583,7 @@ const cfg = set => act(async () => { await post('config', { set }); await refres
 // ---------- предмет ----------
 async function openItem(id, q, p) {
   itemView = { id, q, p, days: 7, data: null };
-  const back = { deals: 'к сделкам', farm: 'к фарму', watch: 'к списку', stock: 'к покупкам', setup: 'к настройкам' }[view];
+  const back = { deals: 'к сделкам', farm: 'к фарму', cases: 'к кейсам', watch: 'к списку', stock: 'к покупкам', setup: 'к настройкам' }[view];
   main.dataset.v = 'item';
   main.innerHTML = `<div class="page scroll"><button class="link back" data-act="back">Назад ${back}</button><div class="itemhead">${slot(id, q ?? -1)}<div class="grow"><h1>${esc(nameOf(id))}</h1><p class="dim">${CATS[(byId[id] || {}).c] || ''}</p></div><button class="btn sec" data-act="copyitem">Скопировать имя</button><button class="btn sec" data-act="ownitem">Уже купил</button><button class="btn" data-act="favitem"></button></div><div id="ibody"><p class="dim">Загружаю продажи…</p></div></div>`;
   favLabel(); paint();
@@ -607,14 +630,14 @@ function drawItem() {
   const mine = clean(d.sales.filter(s => vkey(s) === v.k)), sales = mine.filter(s => s.t >= since);
   const lots = d.lots.filter(s => vkey(s) === v.k).sort((a, b) => a.u - b.u);
   const stack = lots.some(l => l.n > 1) || sales.some(l => l.n > 1);
-  $('#ibody').innerHTML = `${priceGrid(v, vs)}<div class="bar">${vs.length > 1 ? `<h2>${upper(variant(...v.k.split('/').map(Number)) || 'без заточки')}</h2>` : ''}<div class="seg">${[1, 3, 7, 30].map(n => `<button data-days="${n}" aria-pressed="${v.days === n}">${n} ${plural(n, 'день', 'дня', 'дней')}</button>`).join('')}</div>
+  $('#ibody').innerHTML = `${priceGrid(v, vs)}<div class="bar">${vs.length > 1 ? `<h2>${upper(variant(...v.k.split('/').map(Number)) || 'без заточки')}</h2>` : ''}<div class="seg">${(S.cases.some(c => c.id === v.id) ? [1, 3, 7, 30, 90] : [1, 3, 7, 30]).map(n => `<button data-days="${n}" aria-pressed="${v.days === n}">${n} ${plural(n, 'день', 'дня', 'дней')}</button>`).join('')}</div>
     <span class="dim">Точки это продажи, линия это обычная цена за штуку</span></div>
     <div class="chart" id="ch"></div>
     <div class="two"><section><h2>Сейчас на аукционе</h2>${lots.length ? table(['За штуку', stack ? 'Штук' : '', stack ? 'Весь лот' : '', 'Осталось'], lots.slice(0, 25).map(l => [rub(l.u), stack ? num(l.n) : '', stack ? rub(l.buy) : '', left(l.ends)])) : '<p class="dim">Лотов с выкупом нет.</p>'}</section>
     <section><h2>Последние продажи</h2>${mine.length ? table(['За штуку', stack ? 'Штук' : '', 'Когда'], mine.slice(0, 25).map(s => [rub(s.u), stack ? num(s.n) : '', when(s.t)])) : '<p class="dim">Продаж не видно.</p>'}</section></div>`;
   const sel = $('#vsel'); if (sel) sel.onchange = e => { if (e.target.value) { v.k = e.target.value; drawItem(); } };
   if (sales.length < 2) { $('#ch').innerHTML = '<p class="dim" style="padding:30px 0">За это время продаж почти не было, график не построить.</p>'; return; }
-  const slots = { 1: 24, 3: 24, 7: 28, 30: 30 }[v.days], t0 = Math.max(since, Math.min(...sales.map(s => s.t))), t1 = Date.now(), step = (t1 - t0) / slots, line = [];
+  const slots = { 1: 24, 3: 24, 7: 28, 30: 30, 90: 45 }[v.days], t0 = Math.max(since, Math.min(...sales.map(s => s.t))), t1 = Date.now(), step = (t1 - t0) / slots, line = [];
   for (let i = 0; i < slots; i++) {
     const b = sales.filter(s => s.t >= t0 + i * step && s.t < t0 + (i + 1) * step + (i === slots - 1 ? 1 : 0));
     if (b.length) line.push({ t: t0 + (i + .5) * step, v: med(b.map(s => s.u)), n: b.length });

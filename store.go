@@ -61,7 +61,7 @@ type Purchase struct {
 	Exact  bool  `json:"exact"`  // лот нашёлся на аукционе, время точное
 	Live   int64 `json:"live"`   // когда последний раз видели его на аукционе
 	Gone   int64 `json:"gone"`   // когда заметили, что пропал
-	Auto   bool  `json:"auto"`   // продажу Барыга увидел сам
+	Auto   bool  `json:"auto"`   // продажу Барыч увидел сам
 	Cashed bool  `json:"cashed"` // деньги за неё прибавлены к балансу
 }
 

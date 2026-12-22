@@ -150,13 +150,23 @@ func (d *demoMarket) sale(x *demoItem, t time.Time, drift float64) Sale {
 func (d *demoMarket) fill(x *demoItem) {
 	now := time.Now()
 	n := int(math.Min(900, x.perDay*14))
+	wave := inCases(x.id) // вещи из кейсов то взлетают, то падают
+	if wave {
+		x.perDay = 9
+		n = 900
+	}
+	phase := d.rnd.Float64() * 6
 	walk := 0.0
 	for i := 0; i < n; i++ {
 		walk += d.rnd.NormFloat64() * 0.012
 		walk *= 0.995
 		age := time.Duration(float64(i) / x.perDay * 24 * float64(time.Hour))
 		age += time.Duration(d.rnd.Intn(1800)) * time.Second
-		x.sales = append(x.sales, d.sale(x, now.Add(-age), math.Exp(walk)))
+		drift := math.Exp(walk)
+		if wave {
+			drift *= 1 + .3*math.Sin(phase+age.Hours()/24/14)
+		}
+		x.sales = append(x.sales, d.sale(x, now.Add(-age), drift))
 	}
 	sort.Slice(x.sales, func(a, b int) bool { return x.sales[a].Time > x.sales[b].Time })
 	for i := 0; i < 5+d.rnd.Intn(24); i++ {

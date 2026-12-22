@@ -41,6 +41,8 @@ type stateView struct {
 	FarmUp  []farmTip      `json:"farmUp"`
 	FarmAll []farmPrice    `json:"farmAll"`
 	Stash   []farmPrice    `json:"stash"`
+	Cases   []caseView     `json:"cases"`
+	NoCase  []string       `json:"noCase"` // вещи из кейсов, которых нет в базе предметов
 	Wallet  walletView     `json:"wallet"`
 	Favs    []favView      `json:"favs"`
 	Alerts  []alert        `json:"alerts"`
@@ -99,7 +101,7 @@ func (a *App) view() stateView {
 	w := a.wallet()
 	v := stateView{App: appVersion, Version: a.version, Demo: a.market.Demo(), NetErr: a.netErr, HookErr: a.hookErr,
 		LastID: a.lastID, LastAt: a.lastAt.UnixMilli(), Fresh: a.fresh, Fats: a.fats, FatP: a.fatProfit(), MinP: a.minProfit(),
-		Spend: a.spendable(), Now: now.UnixMilli(), Update: a.up.view(), Deals: []Deal{}, Sharps: []Deal{}, FarmUp: a.farmNews(now), FarmAll: a.farmPrices(farmList), Stash: a.farmPrices(stashList), Favs: []favView{}, Alerts: append([]alert{}, a.alerts...), Blurry: a.blurryAt, BadLots: a.blurryLots}
+		Spend: a.spendable(), Now: now.UnixMilli(), Update: a.up.view(), Deals: []Deal{}, Sharps: []Deal{}, FarmUp: a.farmNews(now), FarmAll: a.farmPrices(farmList), Stash: a.farmPrices(stashList), Cases: a.caseViews(now), NoCase: append([]string{}, caseMissing...), Favs: []favView{}, Alerts: append([]alert{}, a.alerts...), Blurry: a.blurryAt, BadLots: a.blurryLots}
 	switch {
 	case errors.Is(a.fatal, errKey):
 		v.Problem = "key"
@@ -114,7 +116,7 @@ func (a *App) view() stateView {
 	held := a.held()
 	for _, id := range a.order {
 		s := a.st[id]
-		if a.skip(id) && !held[id] && !a.farmed(id) && !a.isFav(id) {
+		if a.skip(id) && !held[id] && !a.farmed(id) && !inCases(id) && !a.isFav(id) {
 			continue
 		}
 		v.Total++
@@ -317,7 +319,11 @@ func (a *App) itemPage(ctx context.Context, id string) (*itemPage, error) {
 	if uneven(id) {
 		pages = 10 // продажи делятся на качество и заточку, поэтому берём побольше
 	}
-	sales, _, err := fetchSales(ctx, m, id, 30, pages)
+	days := 30.0
+	if inCases(id) {
+		days = 90
+	}
+	sales, _, err := fetchSales(ctx, m, id, days, pages)
 	if err != nil {
 		return nil, err
 	}
@@ -379,14 +385,14 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Referrer-Policy", "no-referrer")
 			// Кука строгая, поэтому на главную переходим уже со своей страницы.
-			w.Write([]byte(`<!doctype html><meta charset="utf-8"><title>Барыга</title><style>html{background:#1c4744}</style><script>location.replace("/")</script>`))
+			w.Write([]byte(`<!doctype html><meta charset="utf-8"><title>Барыч</title><style>html{background:#1c4744}</style><script>location.replace("/")</script>`))
 			return
 		}
 	}
 	if !s.ok(r) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusForbidden)
-		w.Write([]byte(`<!doctype html><meta charset="utf-8"><title>Барыга</title><style>html{background:#1c4744;color:#edf2ea;font:20px/1.5 sans-serif}body{max-width:34em;margin:18vh auto;padding:0 24px}</style>Эта вкладка осталась от прошлого раза. Закрой её и запусти Baryga.exe: откроется новая.`))
+		w.Write([]byte(`<!doctype html><meta charset="utf-8"><title>Барыч</title><style>html{background:#1c4744;color:#edf2ea;font:20px/1.5 sans-serif}body{max-width:34em;margin:18vh auto;padding:0 24px}</style>Эта вкладка осталась от прошлого раза. Закрой её и запусти Baryga.exe: откроется новая.`))
 		return
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")

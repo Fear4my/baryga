@@ -151,15 +151,16 @@ type overlayWin struct {
 	popped   alert
 	popUntil time.Time // до какого времени висит сообщение; ноль, если его нет
 
-	money   chan moneyRead // что увидели на экране
-	tell    chan string    // что сказать внизу окошка, когда ответит аукцион
-	busy    bool           // уже рассматриваем снимок
-	game    uintptr        // окно, в котором нашли инвентарь
-	look    time.Time
-	writing int   // сколько страниц лотов ещё сверяем
-	turn    bool  // в прошлый раз смотрели на лоты, а не на деньги
-	bill    int64 // прошлое чтение счёта в планшете
-	last    int64 // прошлое чтение: верим, когда два раза подряд одно и то же
+	money    chan moneyRead // что увидели на экране
+	tell     chan string    // что сказать внизу окошка, когда ответит аукцион
+	busy     bool           // подглядываем
+	scanning bool           // рассматриваем снимок, сделанный по клавише
+	game     uintptr        // окно, в котором нашли инвентарь
+	look     time.Time
+	writing  int   // сколько страниц лотов ещё сверяем
+	turn     bool  // в прошлый раз смотрели на лоты, а не на деньги
+	bill     int64 // прошлое чтение счёта в планшете
+	last     int64 // прошлое чтение: верим, когда два раза подряд одно и то же
 }
 
 type moneyRead struct {
@@ -175,7 +176,7 @@ type moneyRead struct {
 }
 
 func startOverlay(a *App, page func()) overlayer {
-	o := &overlayWin{app: a, page: page, done: make(chan struct{}), money: make(chan moneyRead, 1), tell: make(chan string, 4), last: -1, bill: -1}
+	o := &overlayWin{app: a, page: page, done: make(chan struct{}), money: make(chan moneyRead, 4), tell: make(chan string, 4), last: -1, bill: -1}
 	ready := make(chan bool, 1)
 	go o.loop(ready)
 	if !<-ready {
@@ -242,7 +243,7 @@ func (o *overlayWin) loop(ready chan bool) {
 	call(user32, "RegisterClassExW", uintptr(unsafe.Pointer(&wc)))
 	// Поверх всех, без кнопки на панели задач и без перехвата фокуса у игры.
 	const exStyle = 0x8 | 0x80 | 0x80000 | 0x08000000
-	h := call(user32, "CreateWindowExW", exStyle, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(utf16("Барыга"))),
+	h := call(user32, "CreateWindowExW", exStyle, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(utf16("Барыч"))),
 		0x80000000, 0, 0, 10, 10, 0, 0, inst, 0)
 	if h == 0 {
 		logf("окошко поверх игры не создалось")
@@ -308,7 +309,7 @@ func (o *overlayWin) setup() {
 		if on {
 			o.tray(0, "")
 			if !told {
-				o.tray(1, "Барыга теперь живёт у часов. В игре нажми "+key+", и покажу лучшие лоты.")
+				o.tray(1, "Барыч теперь живёт у часов. В игре нажми "+key+", и покажу лучшие лоты.")
 				o.app.mu.Lock()
 				o.app.cfg.TrayTold = true
 				o.app.save()
@@ -331,11 +332,11 @@ func (o *overlayWin) tray(op uintptr, info string) {
 	n := notifyIcon{hwnd: o.hwnd, id: 1, flags: 1 | 2 | 4, msg: wmTray,
 		icon: call(user32, "LoadIconW", call(kernel32, "GetModuleHandleW", 0), 1)}
 	n.size = uint32(unsafe.Sizeof(n))
-	copy(n.tip[:127], syscall.StringToUTF16("Барыга"))
+	copy(n.tip[:127], syscall.StringToUTF16("Барыч"))
 	if info != "" {
 		n.flags |= 0x10
 		copy(n.info[:255], syscall.StringToUTF16(info))
-		copy(n.title[:63], syscall.StringToUTF16("Барыга"))
+		copy(n.title[:63], syscall.StringToUTF16("Барыч"))
 		n.infoFlags = 0
 	}
 	call(shell32, "Shell_NotifyIconW", op, uintptr(unsafe.Pointer(&n)))
@@ -349,7 +350,7 @@ func (o *overlayWin) menu() {
 	add(1, "Открыть страницу")
 	add(2, "Окошко поверх игры ("+o.m.key+")")
 	call(user32, "AppendMenuW", h, 0x800, 0, 0)
-	add(3, "Выключить Барыгу")
+	add(3, "Выключить Барыча")
 	var p point
 	call(user32, "GetCursorPos", uintptr(unsafe.Pointer(&p)))
 	call(user32, "SetForegroundWindow", o.hwnd) // иначе меню не закроется само
@@ -722,7 +723,7 @@ func className(h uintptr) string {
 
 // scanMoney смотрит на весь монитор. Делается только по нажатию клавиши.
 func (o *overlayWin) scanMoney() {
-	if o.busy || !o.wantMoney() {
+	if o.scanning || !o.wantMoney() {
 		return
 	}
 	mon := o.mon
@@ -730,7 +731,7 @@ func (o *overlayWin) scanMoney() {
 	if img == nil {
 		return
 	}
-	o.busy = true
+	o.scanning = true
 	game := call(user32, "GetForegroundWindow")
 	now := time.Now()
 	go func() {
@@ -850,7 +851,12 @@ func (o *overlayWin) takeMoney() {
 	default:
 		return
 	}
-	o.busy = false
+	// Подглядывание и снимок по клавише идут отдельно: одно другому не мешает.
+	if r.full {
+		o.scanning = false
+	} else {
+		o.busy = false
+	}
 	if r.page != nil {
 		if r.full {
 			o.takeLots(r)

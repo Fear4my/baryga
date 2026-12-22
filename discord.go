@@ -98,7 +98,7 @@ func dealEmbed(d Deal) card {
 }
 
 func sendDiscord(ctx context.Context, hook, text string, embeds []card) error {
-	body, _ := json.Marshal(map[string]any{"username": "Барыга", "content": text, "embeds": embeds,
+	body, _ := json.Marshal(map[string]any{"username": "Барыч", "content": text, "embeds": embeds,
 		"allowed_mentions": map[string]any{"parse": []string{}}})
 	for try := 0; try < 3; try++ {
 		req, err := http.NewRequestWithContext(ctx, "POST", hook, bytes.NewReader(body))
