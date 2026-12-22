@@ -165,10 +165,19 @@ func TestRealScreen(t *testing.T) {
 		fmt.Sscan(line, &s, &x, &y, &h)
 		last := x + float64(len(s)-1)*digitDX*h
 		right, pad := int(last+digitDX*h), int(h/3)+1
-		part, ok := l.strip(int(x-.8), int(y)-pad, right, int(math.Ceil(y+h))+pad, int(x), right)
+		part, ok := l.strip(int(x-.8), int(y)-pad, right+3, int(math.Ceil(y+h))+pad, int(x), right)
 		if !ok {
 			t.Fatal(s)
 		}
+		// Наш рисунок цифры должен совпадать с игрой с большим запасом. У «4»
+		// перекладина стояла ниже, чем в игре, и баланс с четвёркой не читался.
+		debugDigits = func(d int, d1, _ float64) {
+			if d1 > .03 {
+				t.Errorf("%s: рисунок цифры %d не похож на игру: %.3f", s, d, d1)
+			}
+		}
+		part.number(place{last, y, h})
+		debugDigits = nil
 		for i := 0; i < 5; i++ {
 			// Место задаём неточно, как бывает на самом деле.
 			off := func() float64 { return (r.Float64()*2 - 1) * h / 12 }

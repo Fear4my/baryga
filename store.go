@@ -138,10 +138,11 @@ type Config struct {
 	Reserve     float64          `json:"reserve"`
 	Days        float64          `json:"days"`
 	MinSales    int              `json:"minSales"`
-	Off         []string         `json:"off"`       // выключенные категории
-	GearRanks   []string         `json:"gearRanks"` // какой редкости показывать снаряжение
-	ArtRanks    []string         `json:"artRanks"`  // какой редкости показывать артефакты
-	Banned      []string         `json:"banned"`    // предметы, которые больше не показывать
+	Off         []string         `json:"off"`        // выключенные категории
+	GearRanks   []string         `json:"gearRanks"`  // какой редкости показывать снаряжение
+	ArtRanks    []string         `json:"artRanks"`   // какой редкости показывать артефакты
+	ArtPercent  float64          `json:"artPercent"` // с какой прибыли показывать лоты на вкладке «Артефакты»
+	Banned      []string         `json:"banned"`     // предметы, которые больше не показывать
 	Paint       string           `json:"paint"`
 	Sound       bool             `json:"sound"`
 	FatOn       bool             `json:"fatOn"`      // отдельно сообщать о жирных лотах
@@ -178,7 +179,7 @@ type Config struct {
 }
 
 func defaultConfig() *Config {
-	return &Config{Region: "RU", MinPercent: 10, MinProfit: 5000, Auto: true, Fee: 5, Reserve: 10,
+	return &Config{Region: "RU", MinPercent: 10, ArtPercent: 10, MinProfit: 5000, Auto: true, Fee: 5, Reserve: 10,
 		Days: 3, MinSales: 5, Paint: "green", Sound: true, FatOn: true, FatPercent: 30, FatSound: fatSounds[0],
 		SharpOn: true, SharpTo: 15, FarmOn: true, StashOn: true, Farm: farmDefault(), FarmPercent: 10, DiscordOn: true, Copy: true, Overlay: true, OverlayKey: "Alt+B", OverlayZoom: 100, ReadMoney: true,
 		GearRanks: []string{"veteran", "master", "legend"}, ArtRanks: slices.Clone(rankOrder), Wallets: map[string]*Wallet{}}
@@ -212,7 +213,7 @@ func clampF(v, lo, hi float64) float64 {
 }
 
 func (c *Config) clamp() {
-	c.MinPercent = clampF(c.MinPercent, 1, 1000)
+	c.MinPercent, c.ArtPercent = clampF(c.MinPercent, 1, 1000), clampF(c.ArtPercent, 1, 1000)
 	c.Fee = clampF(c.Fee, 0, 50)
 	c.Reserve = clampF(c.Reserve, 0, 90)
 	c.Days = clampF(c.Days, 1, 14)

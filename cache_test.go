@@ -409,13 +409,91 @@ func TestOrder(t *testing.T) {
 	odd.perDay = 0
 	a.mu.Unlock()
 	for i, want := range []*itemState{plain, odd, mute, never} {
-		got, dig := a.next(false)
+		got, dig := a.next(watcher)
 		if got != want || dig {
 			t.Fatalf("на шаге %d взяли %v, а ждали %v", i, got.id, want.id)
 		}
 	}
-	if s, _ := a.next(false); s != nil {
+	if s, _ := a.next(watcher); s != nil {
 		t.Error("всё проверено, а мы снова взяли", s.id)
+	}
+}
+
+// TestScouts: сколько бы найденных лотов ни ждало новой проверки, до предметов,
+// которых ещё не видели, очередь доходит. Раньше обход из-за этого вставал на
+// трети круга.
+func TestScouts(t *testing.T) {
+	a := newApp(t.TempDir(), "")
+	a.cfg.FarmOn, a.cfg.StashOn = false, false
+	a.market = newAPI("http://127.0.0.1:1", "RU", "1", "2", a.lim)
+	a.st = map[string]*itemState{}
+	now := time.Now()
+	for _, it := range items {
+		if s := (&itemState{id: it.ID}); !a.skip(it.ID) && !a.wantsDeep(it.ID) && it.Odd == 0 {
+			a.st[it.ID], a.order = s, append(a.order, it.ID)
+			switch n := len(a.order); {
+			case n <= 200: // выгодный лот, проверить пора давным-давно
+				s.scanned, s.histAt, s.total, s.perDay = now.Add(-time.Hour), now, 5, 30
+				s.deals = []Deal{{ID: it.ID, Buy: 1000, Profit: 900000, Percent: 50}}
+			case n <= 220: // лотов нет, а продают ли вообще, ещё не спросили
+				s.scanned = now.Add(-9 * time.Hour)
+			}
+		}
+	}
+	if len(a.order) < 300 {
+		t.Fatal("мало предметов для проверки", len(a.order))
+	}
+	// Пока идёт первый круг, помогают и остальные, но первая четвёрка при своём деле.
+	if s, _ := a.next(watcher); s == nil || len(s.deals) == 0 {
+		t.Error("в первый круг за найденным никто не следит")
+	}
+	left := len(a.order) - 200
+	for i := 0; i < left; i++ {
+		who := scout
+		if left-i > 20 { // последние двадцать уже видели, это не первый круг
+			who = []job{scout, watcher | helper, digger | helper}[i%3]
+		}
+		s, _ := a.next(who)
+		if s == nil || len(s.deals) > 0 {
+			t.Fatalf("разведчик бросил новое, когда оставалось %d", left-i)
+		}
+	}
+	if s, _ := a.next(scout); s == nil || len(s.deals) == 0 {
+		t.Error("новое кончилось, а разведчик не помогает остальным")
+	}
+	if s, _ := a.next(watcher | helper); s == nil || len(s.deals) == 0 {
+		t.Error("круг кончился, а за найденным никто не следит")
+	}
+
+	// После запуска с памятью: сначала прежние находки, потом новое, потом
+	// остальное знакомое. Помогают все, кроме первой четвёрки.
+	a.started = now
+	for i, id := range a.order {
+		*a.st[id] = itemState{id: id, scanned: now.Add(-10 * time.Hour), histAt: now.Add(-10 * time.Hour), total: 5, perDay: 30, lucky: i < 5}
+		if i >= 5 && i < 10 {
+			*a.st[id] = itemState{id: id}
+		}
+	}
+	dear := a.order[len(a.order)-1]
+	a.cfg.Favs = []Fav{{ID: dear}}
+	if s, _ := a.next(scout); s == nil || s.id != dear {
+		t.Error("после запуска избранное должно идти первым")
+	}
+	for i := range a.order[1:] {
+		s, _ := a.next([]job{scout, watcher | helper, digger | helper}[i%3])
+		if s == nil || s.lucky != (i < 5) || s.scanned.IsZero() != (i >= 5 && i < 10) {
+			t.Fatalf("после запуска на шаге %d взяли не то: %+v", i, s)
+		}
+	}
+
+	// Каждые две минуты проверяем только то, что человек увидит на странице.
+	s := &itemState{id: "x", histAt: now, scanned: now, perDay: 30, deals: []Deal{{Profit: 100, Percent: 2}}}
+	if d := a.interval(s, false, 0); d != 4*time.Minute {
+		t.Error("прибыль в два процента никому не видна, а проверяем раз в", d)
+	}
+	s.deals[0].Percent = 12
+	if d := a.interval(s, false, 0); d != 2*time.Minute {
+		t.Error("за выгодным лотом надо следить, а проверяем раз в", d)
 	}
 }
 
@@ -448,6 +526,9 @@ func TestCacheFile(t *testing.T) {
 	if len(got.sales) != 2 || got.sales[0] != want[0] || got.sales[1] != want[1] || got.perDay != 9 || !got.histAt.Equal(now) || !got.scanned.Equal(now) ||
 		got.total != 5 || len(got.lots) != 1 || got.lots[0].V != v || got.lots[0].Buyout != 70 || !got.lots[0].Blocked || len(got.deals) != 1 || got.deals[0].Key != "k" {
 		t.Fatalf("вспомнил не то: %+v", got)
+	}
+	if !b.alive.Equal(now) {
+		t.Error("забыл, что аукцион только что работал:", b.alive)
 	}
 	if c := mk("EU"); !c.st[id].histAt.IsZero() {
 		t.Error("цены одного региона попали в другой")

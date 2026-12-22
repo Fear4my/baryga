@@ -148,7 +148,9 @@ type apiMarket struct {
 }
 
 func newAPI(bases, region, id, secret string, lim *limiter) *apiMarket {
-	a := &apiMarket{region: region, id: id, secret: secret, lim: lim, http: &http.Client{Timeout: 20 * time.Second}}
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.MaxIdleConnsPerHost = 40 // работников много, пусть не соединяются каждый раз заново
+	a := &apiMarket{region: region, id: id, secret: secret, lim: lim, http: &http.Client{Timeout: 20 * time.Second, Transport: t}}
 	for _, b := range strings.Split(bases, ",") {
 		a.hosts = append(a.hosts, &apiHost{url: b})
 	}
@@ -194,9 +196,12 @@ func (a *apiMarket) Partial() bool {
 
 func (a *apiMarket) markDown(h *apiHost, err error) error {
 	a.mu.Lock()
+	known := h.down.After(time.Now()) // остальные работники уже ждали ответа оттуда же
 	h.down = time.Now().Add(2 * time.Minute)
 	a.mu.Unlock()
-	logf("%s не отвечает: %v", h.url, err)
+	if !known {
+		logf("%s не отвечает: %v", h.url, err)
+	}
 	var ua x509.UnknownAuthorityError
 	var ci x509.CertificateInvalidError
 	var hn x509.HostnameError

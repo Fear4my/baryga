@@ -199,7 +199,8 @@ function paint() {
   $('#soundB').textContent = S.config.sound ? 'Выключить звук' : 'Включить звук';
   $('#pauseB').textContent = S.config.paused ? 'Продолжить поиск' : 'Пауза';
   const busy = S.lastId ? `, последний: ${esc(nameOf(S.lastId))}` : '';
-  $('#status').innerHTML = S.config.paused ? 'Поиск на паузе' : `Проверено ${num(S.scanned)} из ${num(S.total)} предметов${S.stale ? `, освежаю с прошлого раза, осталось ${num(S.stale)}` : S.never ? `, ещё ${num(S.never)} на аукционе не бывает` : ''}${busy}`;
+  const wait = S.left < 1.5 ? 'около минуты' : 'минут ' + num(Math.ceil(S.left));
+  $('#status').innerHTML = S.config.paused ? 'Поиск на паузе' : `Проверено ${num(S.scanned)} из ${num(S.total)} предметов${S.scanned < S.total ? S.left ? `, на остальные уйдёт ${wait}` : ', ищу дальше' : S.stale ? `, освежаю с прошлого раза, осталось ${num(S.stale)}${S.left ? ', это ' + wait : ''}` : S.never ? `, ещё ${num(S.never)} на аукционе не бывает` : ''}${busy}`;
   banner(); farmBar();
   paintLimits();
   if (itemView) return;
@@ -385,7 +386,6 @@ function paintCheck() {
     } else if (d.capped) why.push(`Обычно уходит по ${rub(d.median)}, но сейчас другие продают дешевле, поэтому цену считаю ниже.`);
     else if (d.sellUnit < d.median * .985) why.push(`За последние дни уходило по ${rub(d.median)}, но цена проседает, беру нижнюю.`);
     if (!d.to) why.push(`Оценка по ${d.sales} ${plural(d.sales, 'продаже', 'продажам', 'продажам')}, в день уходит примерно ${d.perDay >= 1.5 ? num(d.perDay) : dec(d.perDay, 1)}.${d.ahead ? ` Перед тобой в очереди ${d.ahead} ${plural(d.ahead, 'лот', 'лота', 'лотов')} дешевле.` : ''}`);
-    if (view === 'arts' && d.to && d.needDay) why.push(`На +${d.to} таких уходит примерно ${d.needDay >= 1.5 ? num(d.needDay) : dec(d.needDay, 1)} в день.`);
     if (d.rough) why.unshift('<span class="warn">Точно таких продаж мало, оценка грубая.</span>');
     if (d.bonus) why.push('У предмета есть доп. свойства, глянь их в игре перед покупкой.');
     h = `<div class="check"><div class="head">${slot(d.id, d.q)}<div><h2>${esc(it.n || d.id)}</h2><p>${esc(subOf(d))}${subOf(d) ? ', ' : ''}лот ещё ${left(d.ends)}</p></div></div>
@@ -472,23 +472,24 @@ const artTabs = () => `<div class="seg" role="group" aria-label="Что пока
 function paintArts() {
   if (main.dataset.v !== 'artlots') {
     main.dataset.v = 'artlots';
-    main.innerHTML = `<div class="deals"><div class="filters">${artTabs()}<input class="in" type="search" id="aq" placeholder="Найти артефакт" aria-label="Найти артефакт" autocomplete="off"></div>
+    main.innerHTML = `<div class="deals"><div class="filters">${artTabs()}<input class="in" type="search" id="aq" placeholder="Найти артефакт" aria-label="Найти артефакт" autocomplete="off"><div class="rkw"><label for="ap">Прибыль от</label><input class="in" id="ap" data-n="artPercent" inputmode="decimal"><span>%</span></div></div>
       <div class="cols"><span></span><span>Лот</span><span>Купить</span><span>Продать</span><span>Прибыль</span><span>Уйдёт за</span></div>
       <div class="list scroll" id="list"></div></div>
       <aside class="side scroll" id="side" aria-label="Расчёт"></aside>`;
     $('#aq').value = F.aq; $('#aq').oninput = e => { F.aq = e.target.value; paintArts(); };
   }
+  if (document.activeElement !== $('#ap')) $('#ap').value = dec(S.config.artPercent, 1);
   const low = s => s.toLowerCase().replace(/ё/g, 'е'), q = low(F.aq.trim());
   const all = S.artLots.filter(d => !q || low(nameOf(d.id) + ' ' + ((byId[d.id] || {}).e || '')).includes(q));
-  const can = all.filter(d => d.afford), flip = can.filter(d => !d.to), sharp = can.filter(d => d.to), far = all.filter(d => !d.afford);
+  const can = all.filter(d => d.afford), done = can.filter(d => d.p > 0), plain = can.filter(d => !(d.p > 0)), far = all.filter(d => !d.afford);
   let h = '';
-  if (flip.length) h += '<div class="group"><h2>Купи и перепродай</h2><p>Только артефакты, которые хорошо разбирают. Те, что висят неделями, сюда не попадают.</p></div>' + flip.map(row).join('');
-  if (sharp.length) h += `<div class="group"><h2>Купи, заточи до +${S.config.sharpTo} и продай</h2><p>${S.config.sharpCost ? 'Заточка за ' + rub(S.config.sharpCost) + ' уже вычтена.' : 'Заточку считаю бесплатной. Её цену можно вписать в «Сделках», если нажать «Заточить».'}</p></div>` + sharp.map(row).join('');
+  if (done.length) h += '<div class="group"><h2>Уже заточенные</h2><p>Купи и продай дороже, точить ничего не надо. Только те, которые хорошо берут.</p></div>' + done.map(row).join('');
+  if (plain.length) h += '<div class="group"><h2>Без заточки</h2><p>Тоже перепродать как есть.</p></div>' + plain.map(row).join('');
   if (far.length) h += '<div class="group"><h2>Пока не потянуть</h2></div>' + far.slice(0, 60).map(row).join('');
   const wait = S.artWait ? `Ещё читаю продажи, осталось ${S.artWait} ${plural(S.artWait, 'артефакт', 'артефакта', 'артефактов')}.` : '';
-  if (!all.length) h = `<div class="empty"><h2>${q ? 'По поиску пусто' : 'Пока выгодных нет'}</h2><p>${S.config.off.includes('art') ? 'Артефакты выключены в настройках, раздел «Где искать».' : q ? 'Попробуй другое название.' : `Показываю только лоты с прибылью от ${dec(S.config.minPercent, 1)}% и только на артефакты, которые хорошо берут. ${wait || 'Появится такой лот, и он сразу будет здесь.'}`}</p></div>`;
+  if (!all.length) h = `<div class="empty"><h2>${q ? 'По поиску пусто' : 'Пока выгодных нет'}</h2><p>${S.config.off.includes('art') ? 'Артефакты выключены в настройках, раздел «Где искать».' : q ? 'Попробуй другое название.' : `Показываю артефакты, которые хорошо берут и на которых можно заработать от ${dec(S.config.artPercent, 1)}%. Процент можно поменять наверху. ${wait || 'Появится такой лот, и он сразу будет здесь.'}`}</p></div>`;
   else if (wait) h += `<div class="group"><p>${wait}</p></div>`;
-  putList(h, flip[0] || sharp[0] || far[0]);
+  putList(h, done[0] || plain[0] || far[0]);
 }
 function artsHTML() {
   const i = LEVELS.findIndex(l => l[0] === artLevel), few = n => n >= 10 ? num(n) : n >= .1 ? dec(n, 1) : n > 0 ? 'меньше 0,1' : '0';
@@ -945,7 +946,7 @@ document.addEventListener('change', e => {
     const v = parseMoney(t.value.replace('%', ''));
     const f = parseFloat(t.value.replace(',', '.'));
     const val = ['minProfit', 'minSales', 'fatProfit', 'sharpCost'].includes(t.dataset.n) ? v : f;
-    if (val === null || Number.isNaN(val)) { toast('Тут нужно число', null, true); return paintPage(); }
+    if (val === null || Number.isNaN(val)) { toast('Тут нужно число', null, true); t.value = t.defaultValue; t.blur(); return listy() ? relist() : paintPage(); }
     return cfg({ [t.dataset.n]: val });
   }
   if (t.dataset.own === 'q') own.q = t.value;

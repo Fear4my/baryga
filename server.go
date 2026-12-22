@@ -162,10 +162,10 @@ func (a *App) view() stateView {
 			all = append(all, d)
 		}
 		for _, d := range s.picks {
-			if a.hidden[d.Key] || d.Ends-now.UnixMilli() < 60000 || !a.chosen(d) || (d.Percent < a.cfg.MinPercent && !a.passes(d)) {
+			if a.hidden[d.Key] || d.Ends-now.UnixMilli() < 60000 || !a.chosen(d) || d.Percent < a.cfg.ArtPercent {
 				continue
 			}
-			d.Afford = !w.Known || d.Buy+d.Cost <= v.Spend
+			d.Afford = !w.Known || d.Buy <= v.Spend
 			v.ArtLots = append(v.ArtLots, d)
 		}
 		for _, d := range s.sharps {
@@ -252,7 +252,7 @@ func (a *App) view() stateView {
 	}
 	c := a.cfg
 	v.Config = map[string]any{"region": c.Region, "clientId": c.ClientID, "hasSecret": c.Secret != "",
-		"hasWebhook": c.Webhook != "", "discordOn": c.DiscordOn, "minPercent": c.MinPercent, "minProfit": c.MinProfit,
+		"hasWebhook": c.Webhook != "", "discordOn": c.DiscordOn, "minPercent": c.MinPercent, "artPercent": c.ArtPercent, "minProfit": c.MinProfit,
 		"auto": c.Auto, "either": c.Either, "fee": c.Fee, "reserve": c.Reserve, "days": c.Days, "minSales": c.MinSales,
 		"off": append([]string{}, c.Off...), "gearRanks": append([]string{}, c.GearRanks...), "artRanks": append([]string{}, c.ArtRanks...), "banned": append([]string{}, c.Banned...), "paint": c.Paint, "sound": c.Sound, "fatOn": c.FatOn, "fatPercent": c.FatPercent, "fatProfit": c.FatProfit, "fatSound": c.FatSound, "paused": c.Paused, "background": c.Background, "copy": c.Copy,
 		"hasOverlay": a.over != nil, "sharpOn": c.SharpOn, "sharpTo": c.SharpTo, "sharpCost": c.SharpCost, "farmOn": c.FarmOn, "farm": append([]string{}, c.Farm...), "farmList": farmList, "stashOn": c.StashOn, "stashList": stashList, "farmPercent": c.FarmPercent, "overlay": c.Overlay, "overlayKey": c.OverlayKey, "overlayZoom": c.OverlayZoom, "overlayKeys": overlayKeys, "pickKey": pickKey(c.OverlayKey), "readMoney": c.ReadMoney, "overlayErr": ""}

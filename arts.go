@@ -131,11 +131,12 @@ func wantedKinds(sales []Sale, stock map[kind]int, days float64, now time.Time) 
 	return out
 }
 
-// artPicks собирает выгодные лоты на артефакты, которые людям правда нужны.
-// quick это обычные сделки, sharps под заточку. Дорогие артефакты продаются
-// редко, за пару дней продаж не набирается, поэтому их ищем ещё и по длинной
-// истории.
-func artPicks(id string, lots []Lot, quick, sharps []Deal, sales []Sale, stock map[kind]int, days float64, minSales int, fee float64, now time.Time) []Deal {
+// artPicks собирает артефакты, которые выгодно купить и продать как есть: уже
+// заточенные или без заточки, но только такие, которые людям правда нужны.
+// Лоты под заточку живут в «Сделках». quick это обычные сделки. Дорогие
+// артефакты продаются редко, за пару дней продаж не набирается, поэтому их ищем
+// ещё и по длинной истории.
+func artPicks(id string, lots []Lot, quick []Deal, sales []Sale, stock map[kind]int, days float64, minSales int, fee float64, now time.Time) []Deal {
 	need := wantedKinds(sales, stock, days, now)
 	if len(need) == 0 {
 		return nil
@@ -144,11 +145,7 @@ func artPicks(id string, lots []Lot, quick, sharps []Deal, sales []Sale, stock m
 	had := map[string]bool{}
 	add := func(l []Deal) {
 		for _, d := range l {
-			k := kind{int16(d.Q), int16(d.P)}
-			if d.To > 0 {
-				k.P = int16(d.To)
-			}
-			n, ok := need[k]
+			n, ok := need[kind{int16(d.Q), int16(d.P)}]
 			if !ok || had[d.Key] {
 				continue
 			}
@@ -159,7 +156,6 @@ func artPicks(id string, lots []Lot, quick, sharps []Deal, sales []Sale, stock m
 	}
 	add(quick)
 	add(findDeals(id, lots, sales, quoteOpts{Now: now, Days: deepDays, Covered: days, MinSales: minSales}, fee))
-	add(sharps)
 	return out
 }
 

@@ -1,8 +1,8 @@
 1 ICON "icon.ico"
 1 24 "baryga.manifest"
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 1,17,0,0
-PRODUCTVERSION 1,17,0,0
+FILEVERSION 1,18,0,0
+PRODUCTVERSION 1,18,0,0
 FILETYPE 0x1
 BEGIN
  BLOCK "StringFileInfo"
@@ -11,8 +11,8 @@ BEGIN
   BEGIN
    VALUE "FileDescription", L"\x0411\x0430\x0440\x044B\x0447\0"
    VALUE "ProductName", L"\x0411\x0430\x0440\x044B\x0447\0"
-   VALUE "FileVersion", "1.17"
-   VALUE "ProductVersion", "1.17"
+   VALUE "FileVersion", "1.18"
+   VALUE "ProductVersion", "1.18"
    VALUE "OriginalFilename", "Baryga.exe"
   END
  END

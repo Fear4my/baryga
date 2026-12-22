@@ -19,7 +19,10 @@ const (
 	cacheLife = 3 * 24 * time.Hour
 	dealLife  = time.Hour     // сделки старше этого до новой проверки не показываем
 	lotsKept  = 100           // столько самых дешёвых лотов помним у каждого предмета
-	oldSales  = 6 * time.Hour // настолько старой истории хватает для первого взгляда
+	oldSales  = 6 * time.Hour // так часто перечитываем продажи там, где выгодных лотов не видно
+	// Настолько старой истории хватает для первого взгляда после запуска: утром не
+	// надо читать всё заново. Прежде чем показать сделку, продажи всё равно освежаем.
+	daySales = 24 * time.Hour
 )
 
 type cachedSale struct {
@@ -221,6 +224,9 @@ func (a *App) loadCache() {
 		if !c.Scanned.IsZero() {
 			s.scanned, s.total = c.Scanned, c.Total
 		}
+		if c.Total > 0 && c.Scanned.After(a.alive) {
+			a.alive = c.Scanned // аукцион тогда работал, это нужно знать в probe
+		}
 		if time.Since(c.Scanned) < dealLife {
 			for _, l := range c.Lots {
 				if int(l.V) < len(kinds) {
@@ -228,6 +234,8 @@ func (a *App) loadCache() {
 				}
 			}
 			s.deals, s.sharps, s.picks = c.Deals, c.Sharps, c.Picks
+			// До версии 1.18 тут лежали и лоты под заточку.
+			s.picks = slices.DeleteFunc(s.picks, func(d Deal) bool { return d.To > 0 })
 		}
 		n++
 	}

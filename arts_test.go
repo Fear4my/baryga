@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 )
@@ -75,18 +76,62 @@ func TestArtPicks(t *testing.T) {
 		}
 	}
 	quick := findDeals("9nd0", lots, fresh, quoteOpts{Now: now, Days: 3, Covered: 3, MinSales: 5}, 5)
-	sharp := []Deal{{Key: "z_1", Q: 3, P: 0, To: 15, Buy: 5, Profit: 9}, {Key: "z_2", Q: 2, P: 0, To: 15, Buy: 5, Profit: 9}}
 	got := map[string]Deal{}
-	for _, d := range artPicks("9nd0", lots, quick, sharp, sales, countLots(lots), 14, 5, 5, now) {
+	for _, d := range artPicks("9nd0", lots, quick, sales, countLots(lots), 14, 5, 5, now) {
 		if d.Profit <= 0 || d.Need == "" || d.NeedDay <= 0 {
 			t.Errorf("%+v", d)
 		}
 		got[itoa(int64(d.Q))+"+"+itoa(int64(d.P))+">"+itoa(int64(d.To))] = d
 	}
-	if len(got) != 3 || got["1+0>0"].Buy != 60_000 || got["3+15>0"].Buy != 6_000_000 || got["3+0>15"].Key != "z_1" {
+	if len(got) != 2 || got["1+0>0"].Buy != 60_000 || got["3+15>0"].Buy != 6_000_000 {
 		t.Errorf("%+v", got)
 	}
 	if got["1+0>0"].Need != "hot" || got["3+15>0"].Need != "ok" {
 		t.Error(got["1+0>0"].Need, got["3+15>0"].Need)
+	}
+}
+
+// TestArtTab: на вкладке лежит то, что перепродают как есть, с прибылью не ниже
+// заданной. Лоты под заточку туда не попадают, даже если они остались в памяти.
+func TestArtTab(t *testing.T) {
+	dir := t.TempDir()
+	mk := func() *App {
+		a := newApp(dir, "http://127.0.0.1:1")
+		a.cfg.ClientID, a.cfg.Secret, a.cfg.Paused = "1", "x", true
+		a.restart()
+		t.Cleanup(func() { a.mu.Lock(); a.cancel(); a.mu.Unlock() })
+		return a
+	}
+	a := mk()
+	now := time.Now()
+	pick := func(key string, p, to int, percent float64) Deal {
+		return Deal{Key: key, ID: "9nd0", Q: 1, P: p, To: to, Buy: 1000, Profit: 50, Percent: percent, Need: "ok", Ends: now.Add(time.Hour).UnixMilli()}
+	}
+	a.mu.Lock()
+	s := a.st["9nd0"]
+	s.scanned, s.histAt = now, now
+	s.picks = []Deal{pick("ready", 15, 0, 12), pick("plain", 0, 0, 25), pick("little", 10, 0, 4), pick("sharpen", 0, 15, 90)}
+	a.mu.Unlock()
+	a.saveCache()
+
+	b := mk()
+	see := func() (out string) {
+		for _, d := range b.view().ArtLots {
+			out += d.Key + " "
+		}
+		return
+	}
+	if got := see(); len(got) != len("ready plain ") {
+		t.Error("от 10%:", got)
+	}
+	if err := b.setConfig(map[string]json.RawMessage{"artPercent": json.RawMessage("3")}); err != nil {
+		t.Fatal(err)
+	}
+	if got := see(); len(got) != len("ready plain little ") {
+		t.Error("от 3%:", got)
+	}
+	b.setConfig(map[string]json.RawMessage{"artPercent": json.RawMessage("20")})
+	if got := see(); got != "plain " {
+		t.Error("от 20%:", got)
 	}
 }
