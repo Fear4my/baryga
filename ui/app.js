@@ -341,13 +341,12 @@ function paintCheck() {
     const fav = S.favs.some(f => f.id === d.id);
     const why = [];
     if (d.to) {
-      if (d.byLots) why.push(`<span class="warn">Продаж на +${d.to} не нашёл. Цену взял по чужим лотам: их ${d.byLots}, беру самый дешёвый.</span>`);
-      else why.push(`За две недели на +${d.to} видел ${d.sales} ${plural(d.sales, 'продажу', 'продажи', 'продаж')}. Цену беру чуть ниже средней: у заточенных она зависит ещё и от доп. свойств.`);
+      why.push(`За две недели на +${d.to} видел ${d.sales} ${plural(d.sales, 'продажу', 'продажи', 'продаж')}. Цену беру чуть ниже средней: у заточенных она зависит ещё и от доп. свойств.`);
       if (d.ahead) why.push(`Таких же на +${d.to} дешевле твоего сейчас ${d.ahead}.`);
     } else if (d.capped) why.push(`Обычно уходит по ${rub(d.median)}, но сейчас другие продают дешевле, поэтому цену считаю ниже.`);
     else if (d.sellUnit < d.median * .985) why.push(`За последние дни уходило по ${rub(d.median)}, но цена проседает, беру нижнюю.`);
     if (!d.to) why.push(`Оценка по ${d.sales} ${plural(d.sales, 'продаже', 'продажам', 'продажам')}, в день уходит примерно ${d.perDay >= 1.5 ? num(d.perDay) : dec(d.perDay, 1)}.${d.ahead ? ` Перед тобой в очереди ${d.ahead} ${plural(d.ahead, 'лот', 'лота', 'лотов')} дешевле.` : ''}`);
-    if (d.rough && !d.byLots) why.unshift('<span class="warn">Точно таких продаж мало, оценка грубая.</span>');
+    if (d.rough) why.unshift('<span class="warn">Точно таких продаж мало, оценка грубая.</span>');
     if (d.bonus) why.push('У предмета есть доп. свойства, глянь их в игре перед покупкой.');
     h = `<div class="check"><div class="head">${slot(d.id, d.q)}<div><h2>${esc(it.n || d.id)}</h2><p>${esc(subOf(d))}${subOf(d) ? ', ' : ''}лот ещё ${left(d.ends)}</p></div></div>
       ${findBox(d)}
@@ -372,7 +371,7 @@ function paintCheck() {
 function paintPage() {
   main.dataset.v = view;
   const old = main.firstElementChild, y = old && old.dataset.p === view ? old.scrollTop : 0;
-  main.innerHTML = `<div class="page scroll" data-p="${view}">${{ farm: farmHTML, cases: casesHTML, watch: watchHTML, stock: stockHTML, setup: setupHTML }[view]()}</div>`;
+  main.innerHTML = `<div class="page scroll" data-p="${view}">${{ arts: artsHTML, farm: farmHTML, cases: casesHTML, watch: watchHTML, stock: stockHTML, setup: setupHTML }[view]()}</div>`;
   main.firstElementChild.scrollTop = y;
   if ($('#pick')) bindPick();
   if (view === 'stock' && S.wallet.capital.length > 1) capitalChart();
@@ -420,6 +419,29 @@ function casesHTML() {
     ${wait ? `<p class="dim">${rows ? 'Ещё читаю историю' : 'Читаю историю цен, это займёт несколько минут'}: ${wait} ${plural(wait, 'вещь', 'вещи', 'вещей')}.</p>` : ''}
     ${S.noCase.length ? `<p class="dim">Пока не могу следить: ${S.noCase.map(esc).join(', ')}. В официальной базе предметов этого ещё нет.</p>` : ''}
     <p class="dim">Прошлые взлёты не обещают новых: состав кейса выбирают разработчики.</p>`;
+}
+// Какие артефакты разбирают, а какие висят.
+const NEED = { hot: ['up', 'Разбирают'], ok: ['good', 'Берут'], slow: ['dim', 'Берут редко'], dead: ['down', 'Почти не берут'] };
+const LEVELS = [[-1, 'Любая'], [0, '+0'], [5, '+5'], [10, '+10'], [15, '+15']];
+let artLevel = 15, artAll = false;
+function artsHTML() {
+  const i = LEVELS.findIndex(l => l[0] === artLevel), few = n => n >= 10 ? num(n) : n >= .1 ? dec(n, 1) : n > 0 ? 'меньше 0,1' : '0';
+  const all = S.arts.map(a => ({ id: a.id, days: a.days, ...a.levels[i] })).sort((a, b) => b.day - a.day);
+  const good = all.filter(a => a.grade === 'hot' || a.grade === 'ok'), list = artAll ? all : good, top = Math.max(1e-9, ...all.map(a => a.day));
+  const rows = list.map(a => {
+    const [cls, word] = NEED[a.grade];
+    return `<tr data-farm-id="${esc(a.id)}"><td><div class="who">${slot(a.id, a.q)}<div><button class="name" data-act="openart" data-q="${a.q}">${esc(nameOf(a.id))}</button>${a.sold && artLevel >= 0 ? `<div class="sub">чаще всего берут ${QUAL[a.q]}</div>` : ''}</div></div></td>
+      <td><span class="${cls}">${word}</span></td>
+      <td><b>${few(a.day)}</b><div class="load"><i style="width:${(Math.sqrt(a.day / top) * 100).toFixed(0)}%"></i></div></td>
+      <td>${a.stock < 0 ? '<span class="dim">не видно</span>' : num(a.stock)}</td>
+      <td>${a.wait >= 0 ? a.wait < 1 ? 'меньше дня' : a.wait > 60 ? 'больше двух месяцев' : `${num(Math.round(a.wait))} ${plural(Math.round(a.wait), 'день', 'дня', 'дней')}` : ''}</td>
+      ${artLevel >= 0 ? `<td>${a.price ? rub(a.price) : ''}</td>` : ''}</tr>`;
+  }).join('');
+  return `<h1>Артефакты</h1><p class="lead">Какие артефакты людям нужны, а какие только висят. Считаю по настоящим продажам, самое большее за две недели, а не по чьим-то советам.</p>
+    <div class="bar"><span class="dim">Заточка</span><div class="seg" role="group" aria-label="Заточка">${LEVELS.map(([p, n]) => `<button data-alevel="${p}" aria-pressed="${p === artLevel}">${n}</button>`).join('')}</div>
+    <div class="seg" role="group" aria-label="Что показывать"><button data-aall="" aria-pressed="${!artAll}">Нужные ${good.length}</button><button data-aall="1" aria-pressed="${artAll}">Все ${all.length}</button></div></div>
+    ${rows ? `<div class="wide-t"><table class="arts"><thead><tr><th>Артефакт</th><th></th><th>Продают<br>в день</th><th>Лотов<br>сейчас стоит</th><th>Их разберут<br>примерно за</th>${artLevel >= 0 ? '<th>Обычная цена</th>' : ''}</tr></thead><tbody>${rows}</tbody></table></div>` : all.length ? '<p>С такой заточкой сейчас ничего толком не берут.</p>' : ''}
+    ${S.artWait ? `<p class="dim">Ещё читаю продажи: ${S.artWait} ${plural(S.artWait, 'артефакт', 'артефакта', 'артефактов')}.${all.length ? '' : ' На первый раз уходит минут пятнадцать.'}</p>` : ''}`;
 }
 function watchHTML() {
   const rows = S.favs.map(f => {
@@ -583,7 +605,7 @@ const cfg = set => act(async () => { await post('config', { set }); await refres
 // ---------- предмет ----------
 async function openItem(id, q, p) {
   itemView = { id, q, p, days: 7, data: null };
-  const back = { deals: 'к сделкам', farm: 'к фарму', cases: 'к кейсам', watch: 'к списку', stock: 'к покупкам', setup: 'к настройкам' }[view];
+  const back = { deals: 'к сделкам', farm: 'к фарму', arts: 'к артефактам', cases: 'к кейсам', watch: 'к списку', stock: 'к покупкам', setup: 'к настройкам' }[view];
   main.dataset.v = 'item';
   main.innerHTML = `<div class="page scroll"><button class="link back" data-act="back">Назад ${back}</button><div class="itemhead">${slot(id, q ?? -1)}<div class="grow"><h1>${esc(nameOf(id))}</h1><p class="dim">${CATS[(byId[id] || {}).c] || ''}</p></div><button class="btn sec" data-act="copyitem">Скопировать имя</button><button class="btn sec" data-act="ownitem">Уже купил</button><button class="btn" data-act="favitem"></button></div><div id="ibody"><p class="dim">Загружаю продажи…</p></div></div>`;
   favLabel(); paint();
@@ -718,6 +740,8 @@ document.addEventListener('click', e => {
   }
   if (t.dataset.add && view === 'stock') { own = { id: t.dataset.add }; paintPage(); return main.querySelector('[data-own=price]').focus(); }
   if (t.dataset.add) return act(async () => { await post('fav', { id: t.dataset.add, on: true, q: -1, p: -1, below: 0 }); toast('Слежу: ' + nameOf(t.dataset.add)); t.blur(); $('#pick').value = ''; await refresh(); paintPage(); });
+  if (t.dataset.alevel) { artLevel = +t.dataset.alevel; return paintPage(); }
+  if ('aall' in t.dataset) { artAll = !!t.dataset.aall; return paintPage(); }
   if (t.dataset.fsort) { farmSort = t.dataset.fsort; return paintPage(); }
   if (t.dataset.vk) { itemView.k = t.dataset.vk; return drawItem(); }
   if (t.dataset.days) { itemView.days = +t.dataset.days; return drawItem(); }
@@ -750,6 +774,7 @@ document.addEventListener('click', e => {
     unbuy: () => act(async () => { await post('unbuy', { n: +tr.dataset.n }); toast('Покупка убрана, деньги снова в кармане'); t.blur(); await refresh(); paintPage(); }),
     open: () => { const p = tr.dataset.id ? S.favs.find(f => f.id === tr.dataset.id) : S.wallet.hold.find(h => h.n === +tr.dataset.n); openItem(p.id, p.q, p.p); },
     farmon: () => cfg({ farmOn: true }).then(() => { t.blur(); paintPage(); }),
+    openart: () => openItem(t.closest('tr').dataset.farmId, +t.dataset.q, Math.max(artLevel, 0)),
     openfarm: () => openItem(t.closest('tr').dataset.farmId, -1, 0),
     unfav: () => act(async () => { await post('fav', { id: tr.dataset.id, on: false, q: -1, p: -1 }); t.blur(); await refresh(); paintPage(); }),
     back: () => { itemView = null; main.innerHTML = ''; main.dataset.v = ''; paint(); if (view !== 'deals') paintPage(); },

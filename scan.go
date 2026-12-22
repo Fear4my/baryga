@@ -33,7 +33,9 @@ type itemState struct {
 	deepAt   time.Time
 	deepCov  float64
 	farm     farmPrice
-	crate    casePrice // если вещь из кейса
+	crate    casePrice    // если вещь из кейса
+	stock    map[kind]int // сколько каких лотов стоит, если артефакт
+	need     []demand     // и какой на него спрос
 	cheapest int64
 }
 
@@ -297,6 +299,9 @@ func (a *App) next() *itemState {
 					every = min(every, 2*time.Minute) // обычную цену ещё не знаем
 				}
 			}
+			if s.deepAt.IsZero() && catOf(id) == "art" {
+				every = min(every, 5*time.Minute) // спрос ещё не посчитан, даже если вещь никому не нужна
+			}
 			r = float64(now.Sub(s.scanned)) / float64(every)
 		}
 		if r > bestR {
@@ -430,6 +435,10 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int) error {
 	if held || rise {
 		histTTL = 3 * time.Minute // взлёт видно по свежим продажам, поэтому перечитываем их чаще
 	}
+	art := catOf(s.id) == "art"
+	if dig && art {
+		lp = 10 // заточенные стоят дороже всех и лежат в самом конце, а посчитать надо и их
+	}
 	lots, total, err := fetchLots(ctx, m, s.id, lp, upTo)
 	if errors.Is(err, errNoItem) {
 		a.mu.Lock()
@@ -494,6 +503,12 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int) error {
 	s.lots, s.total, s.sales, s.covered, s.histAt = lots, total, sales, covered, histAt
 	s.deals, s.scanned, s.cheapest = deals, now, cheapest
 	s.deep, s.deepAt, s.deepCov = deep, deepAt, deepCov
+	if art && !deepAt.IsZero() {
+		if len(whole) >= total {
+			s.stock = countLots(whole)
+		}
+		s.need = demandOf(s.long(), s.stock, deepCov+now.Sub(deepAt).Hours()/24, now)
+	}
 	a.sharpen(s, now)
 	if farm {
 		s.farm = farmOf(s.id, lots, s.long(), now)

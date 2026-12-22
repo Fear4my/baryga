@@ -29,7 +29,7 @@ func TestSharp(t *testing.T) {
 	}
 	d := ds[0]
 	// Продать за миллион, минус 5% комиссии, минус лот за 300 тысяч, минус заточка за 100.
-	if d.Buy != 300000 || d.SellTotal != 1000000 || d.Profit != 550000 || d.To != 15 || d.Cost != 100000 || d.ByLots != 0 {
+	if d.Buy != 300000 || d.SellTotal != 1000000 || d.Profit != 550000 || d.To != 15 || d.Cost != 100000 {
 		t.Fatalf("%+v", d)
 	}
 	if d.Percent != 137.5 {
@@ -47,14 +47,10 @@ func TestSharp(t *testing.T) {
 	if x := sharpDeals(id, cheap, sales, 14, 15, 0, 5, now); x[0].SellTotal != 700000 {
 		t.Fatal(x[0])
 	}
-	// Продаж +15 нет, есть только чужие лоты: берём самый дешёвый и помечаем оценку грубой.
+	// Чужие +15 стоят дорого, но их никто не берёт: такую и точить незачем.
 	only := []Lot{artLot(now, 100000, 1, 0), artLot(now, 900000, 1, 15), artLot(now, 600000, 1, 15)}
-	x := sharpDeals(id, only, nil, 14, 15, 0, 5, now)
-	if len(x) != 1 || x[0].SellTotal != 600000 || !x[0].Rough || x[0].ByLots != 2 {
-		t.Fatal(x)
-	}
-	if x := sharpDeals(id, only[:2], nil, 14, 15, 0, 5, now); len(x) != 0 {
-		t.Fatal("по одному чужому лоту цену не узнать", x)
+	if x := sharpDeals(id, only, nil, 14, 15, 0, 5, now); len(x) != 0 {
+		t.Fatal("предложил точить то, что не продаётся", x)
 	}
 }
 

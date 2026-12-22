@@ -57,6 +57,9 @@ func (d *demoMarket) add(it Item) {
 	switch it.Cat {
 	case "art":
 		x.art, x.base, x.perDay = true, 90000*spread, 30+d.rnd.Float64()*70
+		if d.rnd.Float64() < .4 {
+			x.perDay = 1 + d.rnd.Float64()*5 // никому не нужный, такие тоже бывают
+		}
 	case "weapon", "armor":
 		x.up, x.base, x.perDay = true, 45000*r*spread, 3+d.rnd.Float64()*22
 	case "ammo":

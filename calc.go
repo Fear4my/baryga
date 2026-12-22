@@ -208,9 +208,8 @@ type Deal struct {
 
 	// Для заточки: до скольки точить, сколько это стоит и по скольким чужим
 	// лотам взята цена, если продаж не нашлось.
-	To     int   `json:"to"`
-	Cost   int64 `json:"cost"`
-	ByLots int   `json:"byLots"`
+	To   int   `json:"to"`
+	Cost int64 `json:"cost"`
 }
 
 // makeDeal считает прибыль: продажа минус комиссия минус покупка.

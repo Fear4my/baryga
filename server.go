@@ -42,7 +42,9 @@ type stateView struct {
 	FarmAll []farmPrice    `json:"farmAll"`
 	Stash   []farmPrice    `json:"stash"`
 	Cases   []caseView     `json:"cases"`
-	NoCase  []string       `json:"noCase"` // вещи из кейсов, которых нет в базе предметов
+	Arts    []artView      `json:"arts"`
+	ArtWait int            `json:"artWait"` // сколько артефактов ещё не посчитано
+	NoCase  []string       `json:"noCase"`  // вещи из кейсов, которых нет в базе предметов
 	Wallet  walletView     `json:"wallet"`
 	Favs    []favView      `json:"favs"`
 	Alerts  []alert        `json:"alerts"`
@@ -101,7 +103,7 @@ func (a *App) view() stateView {
 	w := a.wallet()
 	v := stateView{App: appVersion, Version: a.version, Demo: a.market.Demo(), NetErr: a.netErr, HookErr: a.hookErr,
 		LastID: a.lastID, LastAt: a.lastAt.UnixMilli(), Fresh: a.fresh, Fats: a.fats, FatP: a.fatProfit(), MinP: a.minProfit(),
-		Spend: a.spendable(), Now: now.UnixMilli(), Update: a.up.view(), Deals: []Deal{}, Sharps: []Deal{}, FarmUp: a.farmNews(now), FarmAll: a.farmPrices(farmList), Stash: a.farmPrices(stashList), Cases: a.caseViews(now), NoCase: append([]string{}, caseMissing...), Favs: []favView{}, Alerts: append([]alert{}, a.alerts...), Blurry: a.blurryAt, BadLots: a.blurryLots}
+		Spend: a.spendable(), Now: now.UnixMilli(), Update: a.up.view(), Deals: []Deal{}, Sharps: []Deal{}, FarmUp: a.farmNews(now), FarmAll: a.farmPrices(farmList), Stash: a.farmPrices(stashList), Cases: a.caseViews(now), Arts: a.artViews(), ArtWait: a.artsLeft(), NoCase: append([]string{}, caseMissing...), Favs: []favView{}, Alerts: append([]alert{}, a.alerts...), Blurry: a.blurryAt, BadLots: a.blurryLots}
 	switch {
 	case errors.Is(a.fatal, errKey):
 		v.Problem = "key"

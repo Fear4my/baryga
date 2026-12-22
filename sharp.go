@@ -48,7 +48,7 @@ func (a *App) farmed(id string) bool {
 
 // wantsDeep говорит, что предмету нужна длинная история.
 func (a *App) wantsDeep(id string) bool {
-	return a.farmed(id) || inCases(id) || (a.cfg.SharpOn && catOf(id) == "art" && !a.skip(id))
+	return a.farmed(id) || inCases(id) || (catOf(id) == "art" && !a.skip(id))
 }
 
 // fetchDeep читает историю за две недели. Заточенные артефакты продаются
@@ -123,22 +123,16 @@ func sharpDeals(id string, lots []Lot, sales []Sale, covered float64, to int, co
 				raw = append(raw, l)
 			}
 		}
-		if len(raw) == 0 {
+		perDay := float64(len(sold)) / math.Min(math.Max(covered, 1), deepDays)
+		// Мало ли что заточенный стоит у других дорого: если его не берут, он и у тебя повиснет.
+		if len(raw) == 0 || len(sold) < 3 || gradeOf(perDay, 0) == "dead" {
 			continue
 		}
 		sort.Float64s(others)
 		// Цена заточенного зависит ещё и от доп. свойств, поэтому берём ниже средней.
-		price, byLots := 0.0, 0
-		switch {
-		case len(sold) >= 3:
-			price = quantile(units(sold), .4)
-			if len(others) > 0 {
-				price = math.Min(price, quantile(others, .25))
-			}
-		case len(others) >= 2:
-			price, byLots = others[0], len(others)
-		default:
-			continue
+		price := quantile(units(sold), .4)
+		if len(others) > 0 {
+			price = math.Min(price, quantile(others, .25))
 		}
 		ahead := 0
 		for _, u := range others {
@@ -146,7 +140,6 @@ func sharpDeals(id string, lots []Lot, sales []Sale, covered float64, to int, co
 				ahead++
 			}
 		}
-		perDay := float64(len(sold)) / math.Min(math.Max(covered, 1), deepDays)
 		sort.SliceStable(raw, func(i, j int) bool { return raw[i].Buyout < raw[j].Buyout })
 		for i, l := range raw {
 			if i == 3 {
@@ -155,7 +148,7 @@ func sharpDeals(id string, lots []Lot, sales []Sale, covered float64, to int, co
 			d := makeDeal(id, l, Quote{Sell: price, Median: price, Sales: len(sold), PerDay: perDay, Ahead: ahead, Rough: len(sold) < 5}, fee)
 			d.Profit -= cost
 			d.Percent = float64(d.Profit) / float64(l.Buyout+cost) * 100
-			d.To, d.Cost, d.ByLots = to, cost, byLots
+			d.To, d.Cost = to, cost
 			if d.Profit <= 0 || d.Percent < 1 {
 				break
 			}
