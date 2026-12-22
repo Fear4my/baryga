@@ -375,6 +375,15 @@ func TestOrder(t *testing.T) {
 	a.restart()
 	a.mu.Lock()
 	a.cancel()
+	// Работники уже запущены. Если снять паузу здесь, один из них может проснуться
+	// и забрать предмет раньше проверки. Поэтому берём копию, у неё работников нет.
+	// Настройки тоже копируем, иначе пауза снимется и у работников.
+	cfg := *a.cfg
+	b := newApp(t.TempDir(), "")
+	b.cfg, b.market, b.st, b.order = &cfg, a.market, a.st, a.order
+	a.mu.Unlock()
+	a = b
+	a.mu.Lock()
 	a.cfg.Paused = false
 	now := time.Now()
 	var plain, mute, odd, never *itemState
