@@ -15,6 +15,7 @@ type Fav struct {
 	ID    string `json:"id"`
 	Q     int    `json:"q"`     // нужное качество артефакта, -1 любое
 	Below int64  `json:"below"` // сообщить, если дешевле, за штуку
+	Above int64  `json:"above"` // сообщить, если берут дороже, за штуку
 }
 
 type Purchase struct {
@@ -33,6 +34,21 @@ type Purchase struct {
 	Fee      float64 `json:"fee"`
 	DealKey  string  `json:"dealKey"`
 	FromCash bool    `json:"fromCash"`
+	Goal     int64   `json:"goal"` // цена за весь лот, о которой просил сказать; 0 значит «реши сам»
+	Told     int64   `json:"told"` // о какой цене уже сказали
+}
+
+// threshold это цена за весь лот, на которой пора дать знать: своя, если её
+// задали, иначе на 10% выше той, на которую рассчитывали при покупке.
+// Если уже говорили, повторяем, только когда выросло ещё на 10%.
+func (p *Purchase) threshold() int64 {
+	switch {
+	case p.Told > 0:
+		return p.Told + p.Told/10
+	case p.Goal > 0:
+		return p.Goal
+	}
+	return p.Target + p.Target/10
 }
 
 type Point struct {
@@ -46,6 +62,7 @@ type Wallet struct {
 	Purchases []Purchase `json:"purchases"`
 	Capital   []Point    `json:"capital"` // деньги плюс купленный товар
 	Next      int64      `json:"next"`
+	Seen      int64      `json:"seen"` // когда баланс последний раз увидели на экране
 }
 
 func (w *Wallet) invested() (s int64) {
@@ -91,7 +108,10 @@ type Config struct {
 	Reserve    float64  `json:"reserve"`
 	Days       float64  `json:"days"`
 	MinSales   int      `json:"minSales"`
-	Off        []string `json:"off"` // выключенные категории
+	Off        []string `json:"off"`       // выключенные категории
+	GearRanks  []string `json:"gearRanks"` // какой редкости показывать снаряжение
+	ArtRanks   []string `json:"artRanks"`  // какой редкости показывать артефакты
+	Banned     []string `json:"banned"`    // предметы, которые больше не показывать
 	Paint      string   `json:"paint"`
 	Sound      bool     `json:"sound"`
 	Paused     bool     `json:"paused"`
@@ -103,15 +123,20 @@ type Config struct {
 	OverlayX   int      `json:"overlayX"`
 	OverlayY   int      `json:"overlayY"`
 	// OverlayMoved: человек сам передвинул окошко, ставим туда же
-	OverlayMoved bool               `json:"overlayMoved"`
-	TrayTold     bool               `json:"trayTold"` // про значок у часов уже рассказали
-	Favs         []Fav              `json:"favs"`
-	Wallets      map[string]*Wallet `json:"wallets"`
+	OverlayMoved bool `json:"overlayMoved"`
+	TrayTold     bool `json:"trayTold"` // про значок у часов уже рассказали
+	// ReadMoney: смотреть баланс на экране, когда открыт инвентарь
+	ReadMoney bool               `json:"readMoney"`
+	MoneyAt   [6]int             `json:"moneyAt"`   // где на мониторе строка с деньгами и какого он размера
+	GameClass string             `json:"gameClass"` // по нему узнаём окно игры при следующем запуске
+	Favs      []Fav              `json:"favs"`
+	Wallets   map[string]*Wallet `json:"wallets"`
 }
 
 func defaultConfig() *Config {
 	return &Config{Region: "RU", MinPercent: 10, MinProfit: 5000, Auto: true, Fee: 5, Reserve: 10,
-		Days: 3, MinSales: 5, Paint: "green", Sound: true, DiscordOn: true, Copy: true, Overlay: true, OverlayKey: "Alt+B", Wallets: map[string]*Wallet{}}
+		Days: 3, MinSales: 5, Paint: "green", Sound: true, DiscordOn: true, Copy: true, Overlay: true, OverlayKey: "Alt+B", ReadMoney: true,
+		GearRanks: []string{"veteran", "master", "legend"}, ArtRanks: slices.Clone(rankOrder), Wallets: map[string]*Wallet{}}
 }
 
 func loadConfig(path string) *Config {
@@ -155,11 +180,13 @@ func (c *Config) clamp() {
 	default:
 		c.Region = "RU"
 	}
+	odd := func(r string) bool { return !slices.Contains(rankOrder, r) }
+	c.GearRanks, c.ArtRanks = slices.DeleteFunc(c.GearRanks, odd), slices.DeleteFunc(c.ArtRanks, odd)
 	if !slices.Contains(overlayKeys, c.OverlayKey) {
 		c.OverlayKey = overlayKeys[0]
 	}
 	switch c.Paint {
-	case "green", "blue", "pink", "graphite":
+	case "green", "blue", "pink", "graphite", "black":
 	default:
 		c.Paint = "green"
 	}

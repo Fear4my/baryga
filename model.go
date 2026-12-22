@@ -119,6 +119,31 @@ type Market interface {
 	Demo() bool
 }
 
+// Редкость по возрастанию, как в игре: белая отмычка, зелёный новичок, синий
+// сталкер, розовый ветеран, красный мастер, жёлтая легенда. У артефактов
+// в игре те же цвета, но зависят они от качества.
+var (
+	rankOrder   = []string{"default", "newbie", "stalker", "veteran", "master", "legend"}
+	qualityRank = []string{"default", "newbie", "stalker", "veteran", "master", "legend", "legend"}
+)
+
+func rankName(id string, q int) string {
+	it := itemByID[id]
+	if it == nil {
+		return rankOrder[0]
+	}
+	if it.Cat == "art" && q >= 0 && q < len(qualityRank) {
+		return qualityRank[q]
+	}
+	return it.Rank
+}
+
+// isGear отличает снаряжение от расходников: у еды и патронов редкость
+// ничего не значит, поэтому фильтр по цвету их не трогает.
+func isGear(cat string) bool {
+	return cat == "weapon" || cat == "armor" || cat == "attach" || cat == "bags"
+}
+
 const (
 	pageSize    = 200 // сколько записей просим за раз
 	defaultPage = 20  // сколько приходит, если аукцион не послушал просьбу

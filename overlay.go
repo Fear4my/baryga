@@ -18,23 +18,15 @@ var themes = map[string]theme{
 	"green":    {rgb("#1c4744"), rgb("#133432"), rgb("#2d625c"), rgb("#346860"), rgb("#edf2ea"), rgb("#a9c8be"), rgb("#d3dcd2"), rgb("#142b2a"), rgb("#4b625d"), rgb("#eef1ec"), rgb("#ffd24a"), rgb("#ff9d85")},
 	"blue":     {rgb("#24476a"), rgb("#19344f"), rgb("#36628d"), rgb("#40698f"), rgb("#edf2ea"), rgb("#b3cbe2"), rgb("#d4dbe0"), rgb("#15273a"), rgb("#4c5e70"), rgb("#eef1ec"), rgb("#ffd24a"), rgb("#ff9d85")},
 	"pink":     {rgb("#863f64"), rgb("#672c4b"), rgb("#a65880"), rgb("#ab6488"), rgb("#fbf3f6"), rgb("#f0c9dc"), rgb("#eedde4"), rgb("#3d1a2c"), rgb("#75505f"), rgb("#f8eff3"), rgb("#ffd24a"), rgb("#ffc2b3")},
+	"black":    {rgb("#000000"), rgb("#141414"), rgb("#2b2b2b"), rgb("#333333"), rgb("#f2f2f2"), rgb("#a8a8a8"), rgb("#1c1c1c"), rgb("#f2f2f2"), rgb("#a8a8a8"), rgb("#141414"), rgb("#ffd24a"), rgb("#ff9d85")},
 	"graphite": {rgb("#363b40"), rgb("#272b2f"), rgb("#4d555c"), rgb("#555d64"), rgb("#edf2ea"), rgb("#bcc5cb"), rgb("#d5d8da"), rgb("#1f2326"), rgb("#565e64"), rgb("#eef1ec"), rgb("#ffd24a"), rgb("#ff9d85")},
 }
 
 var rankColors = map[string]color.RGBA{"default": rgb("#aebbb4"), "newbie": rgb("#76c663"), "stalker": rgb("#5fa9ef"),
 	"veteran": rgb("#cf78e6"), "master": rgb("#ef6262"), "legend": rgb("#f6c945")}
-var qualityRank = []string{"default", "newbie", "stalker", "veteran", "master", "legend", "legend"}
 
 func rankOf(id string, q int) color.RGBA {
-	it := itemByID[id]
-	r := "default"
-	if it != nil {
-		r = it.Rank
-		if it.Cat == "art" && q >= 0 && q < len(qualityRank) {
-			r = qualityRank[q]
-		}
-	}
-	if c, ok := rankColors[r]; ok {
+	if c, ok := rankColors[rankName(id, q)]; ok {
 		return c
 	}
 	return rankColors["default"]
@@ -197,7 +189,11 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 		hits = append(hits, hit{image.Rect(int(x*scale), int(y*scale), int((x+w)*scale), int((y+h)*scale)), action, arg})
 	}
 
-	c.box(0, 0, overW, h, 9, t.deep)
+	edge := t.deep
+	if t.wall == rgb("#000000") {
+		edge = t.line // чёрное на чёрном не видно, поэтому край светлее
+	}
+	c.box(0, 0, overW, h, 9, edge)
 	c.box(1, 1, overW-2, h-2, 8, t.wall)
 
 	// Шапка: побелка с филёнкой, как на странице.
@@ -274,6 +270,9 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 			if sub != "" {
 				sub += ", "
 			}
+			if p.Told > 0 {
+				sub = "цена взлетела, " + sub
+			}
 			c.text(68, y+44, c.fit(sub+"взял за "+short(p.Buy), "text", 14, room), "text", 14, t.dim)
 			zone(1, y, overW-2, rowH, "copy", p.ID)
 			y += rowH
@@ -281,8 +280,8 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 	case len(ds) == 0:
 		a, b1, b2 := "Ищу, что тебе по карману", "Как только найду, лот появится здесь.", ""
 		if !m.st.Wallet.Known {
-			a, b1 = "Сколько у тебя денег?", "Впиши баланс на странице Барыги,"
-			b2 = "и я отберу лоты по карману."
+			a, b1 = "Сколько у тебя денег?", "Открой инвентарь и нажми "+m.key+" ещё раз,"
+			b2 = "я увижу баланс. Или впиши его на странице."
 		} else if m.st.Problem != "" {
 			a, b1, b2 = "Аукцион не отвечает", "Загляни на страницу Барыги,", "там написано, что случилось."
 		} else {
@@ -432,6 +431,29 @@ func (m *overlayModel) detail(c *canvas, t theme, d Deal, y float64, zone func(x
 		c.text(bx+(bw-c.width(s, "bold", 14))/2, y+134, s, "bold", 14, tc)
 		zone(bx, y+114, bw, 30, action, d.Key)
 	}
-	btn(x+12, 180, "Купил", "buy", true)
-	btn(x+12+188, w-24-188, "Скрыть лот", "drop", false)
+	btn(x+12, 108, "Купил", "buy", true)
+	btn(x+128, 104, "Скрыть лот", "drop", false)
+	btn(x+240, w-252, "Скрыть предмет", "ban", false)
+}
+
+// drawAlert рисует короткое сообщение поверх игры: цена взлетела или упала.
+func drawAlert(al alert, paint string, scale float64) (*image.RGBA, []hit) {
+	t, ok := themes[paint]
+	if !ok {
+		t = themes["green"]
+	}
+	const h = 92.0
+	c := newCanvas(overW, int(h), scale)
+	c.box(0, 0, overW, h, 9, t.pick)
+	c.box(1.5, 1.5, overW-3, h-3, 8, t.wall)
+	c.box(14, 21, 50, 50, 4, t.deep)
+	c.box(14, 68, 50, 3, 1.5, rankOf(al.ID, al.Q))
+	c.icon(17, 23, 44, al.ID)
+	room := float64(overW - 78 - 16)
+	c.text(78, 31, al.Head, "tight", 24, t.cash)
+	c.text(78, 53, c.fit(fullName(al.ID, Variant{Q: int16(al.Q), P: int16(al.P)}, 1), "bold", 16, room), "bold", 16, t.text)
+	c.text(78, 75, c.fit(al.Short, "text", 14.5, room), "text", 14.5, t.text)
+	c.text(overW-31, 32, "×", "text", 26, t.dim)
+	px := func(v float64) int { return int(v * scale) }
+	return c.img, []hit{{image.Rect(0, 0, px(overW), px(h)), "pop-open", ""}, {image.Rect(px(overW-44), 0, px(overW), px(44)), "pop-hide", ""}}
 }

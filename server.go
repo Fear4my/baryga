@@ -37,6 +37,7 @@ type stateView struct {
 	Deals   []Deal         `json:"deals"`
 	Wallet  walletView     `json:"wallet"`
 	Favs    []favView      `json:"favs"`
+	Alerts  []alert        `json:"alerts"`
 	Config  map[string]any `json:"config"`
 	Now     int64          `json:"now"`
 	Update  updateView     `json:"update"`
@@ -46,10 +47,12 @@ type holding struct {
 	Purchase
 	NowUnit int64 `json:"nowUnit"` // по какой цене выставлять сейчас
 	NowNet  int64 `json:"nowNet"`
+	TellAt  int64 `json:"tellAt"` // на какой цене за весь лот дам знать
 }
 
 type walletView struct {
 	Known    bool      `json:"known"`
+	Seen     int64     `json:"seen"`
 	Balance  int64     `json:"balance"`
 	Invested int64     `json:"invested"`
 	Earned   int64     `json:"earned"`
@@ -68,6 +71,8 @@ type favView struct {
 	Change   float64 `json:"change"`
 	PerDay   float64 `json:"perDay"`
 	Hit      bool    `json:"hit"`
+	Live     int64   `json:"live"` // почём берут прямо сейчас
+	HitUp    bool    `json:"hitUp"`
 }
 
 func (a *App) view() stateView {
@@ -77,7 +82,7 @@ func (a *App) view() stateView {
 	w := a.wallet()
 	v := stateView{App: appVersion, Version: a.version, Demo: a.market.Demo(), NetErr: a.netErr, HookErr: a.hookErr,
 		LastID: a.lastID, LastAt: a.lastAt.UnixMilli(), Fresh: a.fresh, MinP: a.minProfit(),
-		Spend: a.spendable(), Now: now.UnixMilli(), Update: a.up.view(), Deals: []Deal{}, Favs: []favView{}}
+		Spend: a.spendable(), Now: now.UnixMilli(), Update: a.up.view(), Deals: []Deal{}, Favs: []favView{}, Alerts: append([]alert{}, a.alerts...)}
 	switch {
 	case errors.Is(a.fatal, errKey):
 		v.Problem = "key"
@@ -89,9 +94,10 @@ func (a *App) view() stateView {
 		v.Problem = "part"
 	}
 	var all []Deal
+	held := a.held()
 	for _, id := range a.order {
 		s := a.st[id]
-		if a.catOff(catOf(id)) && !a.isFav(id) {
+		if a.skip(id) && !held[id] && !a.isFav(id) {
 			continue
 		}
 		v.Total++
@@ -99,7 +105,7 @@ func (a *App) view() stateView {
 			v.Scanned++
 		}
 		for _, d := range s.deals {
-			if a.hidden[d.Key] || d.Ends-now.UnixMilli() < 60000 || !a.passes(d) {
+			if a.hidden[d.Key] || d.Ends-now.UnixMilli() < 60000 || !a.wanted(d) {
 				continue
 			}
 			d.Afford = !w.Known || d.Buy <= v.Spend
@@ -133,7 +139,7 @@ func (a *App) view() stateView {
 	}
 	v.Deals = append(v.Deals, all...)
 
-	wv := walletView{Known: w.Known, Balance: w.Balance, Invested: w.invested(), Earned: w.earned(),
+	wv := walletView{Known: w.Known, Seen: w.Seen, Balance: w.Balance, Invested: w.invested(), Earned: w.earned(),
 		Hold: []holding{}, Sold: []holding{}, Capital: append([]Point{}, w.Capital...)}
 	for i := len(w.Purchases) - 1; i >= 0; i-- {
 		p := w.Purchases[i]
@@ -145,12 +151,10 @@ func (a *App) view() stateView {
 			continue
 		}
 		h.NowUnit = p.Target / int64(max(p.Amount, 1))
-		if s := a.st[p.ID]; s != nil && !s.scanned.IsZero() {
-			lot := Lot{Amount: int32(p.Amount), Buyout: p.Buy, End: stamp(now.Add(time.Hour)), V: Variant{Q: int16(p.Q), P: int16(p.P), Bonus: bonusOf(p.Bonus)}}
-			if q, ok := quoteLot(lot, -1, s.lots, s.sales, a.opts(s, now)); ok {
-				h.NowUnit = int64(q.Sell)
-			}
+		if u, ok := a.nowUnit(&p, a.st[p.ID], now); ok {
+			h.NowUnit = u
 		}
+		h.TellAt = p.threshold()
 		h.NowNet = netOf(h.NowUnit*int64(p.Amount), a.cfg.Fee)
 		wv.Hold = append(wv.Hold, h)
 	}
@@ -163,8 +167,8 @@ func (a *App) view() stateView {
 	v.Config = map[string]any{"region": c.Region, "clientId": c.ClientID, "hasSecret": c.Secret != "",
 		"hasWebhook": c.Webhook != "", "discordOn": c.DiscordOn, "minPercent": c.MinPercent, "minProfit": c.MinProfit,
 		"auto": c.Auto, "either": c.Either, "fee": c.Fee, "reserve": c.Reserve, "days": c.Days, "minSales": c.MinSales,
-		"off": append([]string{}, c.Off...), "paint": c.Paint, "sound": c.Sound, "paused": c.Paused, "background": c.Background, "copy": c.Copy,
-		"hasOverlay": a.over != nil, "overlay": c.Overlay, "overlayKey": c.OverlayKey, "overlayKeys": overlayKeys, "overlayErr": ""}
+		"off": append([]string{}, c.Off...), "gearRanks": append([]string{}, c.GearRanks...), "artRanks": append([]string{}, c.ArtRanks...), "banned": append([]string{}, c.Banned...), "paint": c.Paint, "sound": c.Sound, "paused": c.Paused, "background": c.Background, "copy": c.Copy,
+		"hasOverlay": a.over != nil, "overlay": c.Overlay, "overlayKey": c.OverlayKey, "overlayKeys": overlayKeys, "readMoney": c.ReadMoney, "overlayErr": ""}
 	if a.over != nil {
 		v.Config["overlayErr"] = a.over.problem()
 	}
@@ -212,6 +216,10 @@ func (a *App) favView(f Fav, now time.Time) favView {
 			best = l.Unit()
 			v.Cheapest, v.CheapLot, v.CheapN = int64(l.Unit()), l.Buyout, int(l.Amount)
 		}
+	}
+	if u, ok := favPrice(f, s, now); ok {
+		v.Live = int64(u)
+		v.HitUp = f.Above > 0 && v.Live >= f.Above
 	}
 	v.Hit = f.Below > 0 && best > 0 && best <= float64(f.Below)
 	return v
@@ -420,8 +428,8 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		ID, Key, Secret, ClientID, Region, Webhook string
-		N, Price, Below                            int64
-		Q                                          int
+		N, Price, Below, Above, Goal               int64
+		Q, P                                       int
 		On                                         bool
 		Set                                        map[string]json.RawMessage
 	}
@@ -476,8 +484,14 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		}()
 	case "quit":
 		defer a.stop("")
+	case "own":
+		msg, err = a.own(in.ID, in.Q, in.P, in.N, in.Price, in.Goal)
+	case "goal":
+		err = a.setGoal(in.N, in.Goal)
+	case "ban":
+		err = a.ban(in.ID, in.On)
 	case "fav":
-		err = a.setFav(in.ID, in.On, in.Q, in.Below)
+		err = a.setFav(in.ID, in.On, in.Q, in.Below, in.Above)
 	default:
 		http.NotFound(w, r)
 		return

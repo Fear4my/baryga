@@ -135,10 +135,30 @@ type overlayWin struct {
 	fresh      int64
 	beeped     time.Time
 	taskbarMsg uint32
+
+	seen     int64   // последнее важное сообщение, о котором знаем
+	queue    []alert // ждут, пока покажем их поверх игры
+	popped   alert
+	popUntil time.Time // до какого времени висит сообщение; ноль, если его нет
+
+	money chan moneyRead // что увидели на экране
+	busy  bool           // уже рассматриваем снимок
+	game  uintptr        // окно, в котором нашли инвентарь
+	look  time.Time
+	last  int64 // прошлое чтение: верим, когда два раза подряд одно и то же
+}
+
+type moneyRead struct {
+	sum  int64
+	at   image.Rectangle // место строки на мониторе
+	saw  sight
+	full bool // смотрели весь экран по нажатию клавиши
+	mon  rect
+	game uintptr
 }
 
 func startOverlay(a *App, page func()) overlayer {
-	o := &overlayWin{app: a, page: page, done: make(chan struct{})}
+	o := &overlayWin{app: a, page: page, done: make(chan struct{}), money: make(chan moneyRead, 1), last: -1}
 	ready := make(chan bool, 1)
 	go o.loop(ready)
 	if !<-ready {
@@ -195,7 +215,7 @@ func (o *overlayWin) loop(ready chan bool) {
 	o.mu.Unlock()
 	o.taskbarMsg = uint32(call(user32, "RegisterWindowMessageW", uintptr(unsafe.Pointer(utf16("TaskbarCreated")))))
 	o.app.mu.Lock()
-	o.fresh = o.app.fresh
+	o.fresh, o.seen = o.app.fresh, o.app.alertSeq
 	o.app.mu.Unlock()
 	o.setup()
 	call(user32, "SetTimer", h, 1, 500, 0)
@@ -313,8 +333,66 @@ func (o *overlayWin) toggle() {
 	}
 }
 
-func (o *overlayWin) show() {
-	// Показываемся на том мониторе, где сейчас игра.
+// pop показывает короткое сообщение на месте окошка. Фокус у игры не забирает.
+func (o *overlayWin) pop(al alert) {
+	o.place()
+	o.app.mu.Lock()
+	paint := o.app.cfg.Paint
+	o.app.mu.Unlock()
+	img, hits := drawAlert(al, paint, o.scale)
+	o.hits, o.popped, o.popUntil = hits, al, time.Now().Add(12*time.Second)
+	o.w, o.h = img.Rect.Dx(), img.Rect.Dy()
+	o.keepOnScreen()
+	o.push(img)
+	call(user32, "ShowWindow", o.hwnd, 8)
+	o.raise()
+}
+
+func (o *overlayWin) unpop() {
+	if !o.popUntil.IsZero() {
+		o.popUntil = time.Time{}
+		call(user32, "ShowWindow", o.hwnd, 0)
+	}
+}
+
+// news забирает новые важные сообщения и по очереди показывает их.
+func (o *overlayWin) news() {
+	o.app.mu.Lock()
+	for _, al := range o.app.alerts {
+		if al.Seq > o.seen {
+			o.seen = al.Seq
+			o.queue = append(o.queue, al)
+		}
+	}
+	o.app.mu.Unlock()
+	if len(o.queue) > 5 {
+		o.queue = o.queue[len(o.queue)-5:]
+	}
+	if !o.on {
+		o.queue = nil
+	}
+	if !o.popUntil.IsZero() {
+		if time.Now().Before(o.popUntil) {
+			o.raise()
+			return
+		}
+		o.unpop()
+	}
+	if len(o.queue) == 0 || (o.shown && o.m.note != "") {
+		return
+	}
+	al := o.queue[0]
+	o.queue = o.queue[1:]
+	if o.shown {
+		o.say(al.Head + ": " + nameOf(al.ID))
+		o.paint(true)
+	} else {
+		o.pop(al)
+	}
+}
+
+// place выбирает монитор, где сейчас игра, и место на нём.
+func (o *overlayWin) place() {
 	mon := call(user32, "MonitorFromWindow", call(user32, "GetForegroundWindow"), 1)
 	mi := monitorInfo{}
 	mi.size = uint32(unsafe.Sizeof(mi))
@@ -335,6 +413,12 @@ func (o *overlayWin) show() {
 		x, y = int(o.mon.r-o.mon.l)-int((overW+24)*o.scale), int(90*o.scale)
 	}
 	o.x, o.y = o.mon.l+int32(x), o.mon.t+int32(y)
+}
+
+func (o *overlayWin) show() {
+	o.popUntil = time.Time{}
+	o.place()
+	o.scanMoney() // пока окошко ещё не закрыло собой инвентарь
 	o.shown, o.m.top, o.m.copied, o.m.note, o.m.sel = true, 0, false, "", ""
 	o.paint(true)
 	call(user32, "ShowWindow", o.hwnd, 8)
@@ -441,6 +525,13 @@ func (o *overlayWin) find(lp uintptr) *hit {
 
 func (o *overlayWin) act(h hit) {
 	switch h.action {
+	case "pop-hide":
+		o.unpop()
+		return
+	case "pop-open":
+		o.m.sell = o.popped.N > 0
+		o.show()
+		return
 	case "hide":
 		o.hide()
 		return
@@ -468,6 +559,14 @@ func (o *overlayWin) act(h hit) {
 			o.say("Записал. Когда продашь, отметь на странице")
 			o.m.sel, o.m.copied = "", false
 		}
+	case "ban":
+		for _, d := range o.m.st.Deals {
+			if d.Key == h.arg && o.app.ban(d.ID, true) == nil {
+				o.say("Больше не показываю: " + nameOf(d.ID))
+				break
+			}
+		}
+		o.m.sel, o.m.copied = "", false
 	case "drop":
 		o.app.mu.Lock()
 		o.app.hidden[h.arg] = true
@@ -488,7 +587,155 @@ func (o *overlayWin) step(n int) {
 	}
 }
 
+// grab снимает кусок экрана. Это такой же снимок, как по Print Screen;
+// он живёт только в памяти, пока на нём ищут цифры.
+func grab(x, y, w, h int) *image.RGBA {
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	screen := call(user32, "GetDC", 0)
+	defer call(user32, "ReleaseDC", 0, screen)
+	dc := call(gdi32, "CreateCompatibleDC", screen)
+	defer call(gdi32, "DeleteDC", dc)
+	bi := bitmapInfo{width: int32(w), height: -int32(h), planes: 1, bits: 32}
+	bi.size = 40
+	var bits unsafe.Pointer
+	bmp := call(gdi32, "CreateDIBSection", dc, uintptr(unsafe.Pointer(&bi)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
+	if bmp == 0 || bits == nil {
+		return nil
+	}
+	defer call(gdi32, "DeleteObject", bmp)
+	old := call(gdi32, "SelectObject", dc, bmp)
+	ok := call(gdi32, "BitBlt", dc, 0, 0, uintptr(w), uintptr(h), screen, uintptr(x), uintptr(y), 0x00CC0020)
+	call(gdi32, "GdiFlush")
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	src := unsafe.Slice((*byte)(bits), w*h*4)
+	for i := 0; i+3 < len(src); i += 4 {
+		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = src[i+2], src[i+1], src[i], 255
+	}
+	call(gdi32, "SelectObject", dc, old)
+	if ok == 0 {
+		return nil
+	}
+	return img
+}
+
+func (o *overlayWin) wantMoney() bool {
+	o.app.mu.Lock()
+	defer o.app.mu.Unlock()
+	return o.on && o.app.cfg.ReadMoney && !o.app.market.Demo()
+}
+
+func className(h uintptr) string {
+	var b [256]uint16
+	call(user32, "GetClassNameW", h, uintptr(unsafe.Pointer(&b[0])), 256)
+	return syscall.UTF16ToString(b[:])
+}
+
+// scanMoney смотрит на весь монитор. Делается только по нажатию клавиши.
+func (o *overlayWin) scanMoney() {
+	if o.busy || !o.wantMoney() {
+		return
+	}
+	mon := o.mon
+	img := grab(int(mon.l), int(mon.t), int(mon.r-mon.l), int(mon.b-mon.t))
+	if img == nil {
+		return
+	}
+	o.busy = true
+	game := call(user32, "GetForegroundWindow")
+	go func() {
+		sum, at, saw := readMoney(img)
+		o.money <- moneyRead{sum, at, saw, true, mon, game}
+	}()
+}
+
+// peekMoney раз в пару секунд поглядывает на то место, где в прошлый раз
+// были деньги, и только пока открыта игра. Кусочек маленький, игре не мешает.
+func (o *overlayWin) peekMoney() {
+	if o.busy || time.Since(o.look) < 2*time.Second || !o.wantMoney() {
+		return
+	}
+	o.look = time.Now()
+	front := call(user32, "GetForegroundWindow")
+	if front == 0 {
+		return
+	}
+	if front != o.game {
+		o.app.mu.Lock()
+		class := o.app.cfg.GameClass
+		o.app.mu.Unlock()
+		if class == "" || className(front) != class {
+			return // сейчас открыта не игра
+		}
+		o.game = front
+	}
+	mi := monitorInfo{}
+	mi.size = uint32(unsafe.Sizeof(mi))
+	call(user32, "GetMonitorInfoW", call(user32, "MonitorFromWindow", o.game, 1), uintptr(unsafe.Pointer(&mi)))
+	mon := mi.monitor
+	o.app.mu.Lock()
+	at := o.app.cfg.MoneyAt
+	o.app.mu.Unlock()
+	if at[2] == 0 || at[4] != int(mon.r-mon.l) || at[5] != int(mon.b-mon.t) {
+		return // ещё не знаем, куда смотреть
+	}
+	h := at[3]
+	area := image.Rect(at[0]-2*h, at[1]-2*h, at[0]+at[2]+9*h, at[1]+3*h).Intersect(image.Rect(0, 0, at[4], at[5]))
+	img := grab(int(mon.l)+area.Min.X, int(mon.t)+area.Min.Y, area.Dx(), area.Dy())
+	if img == nil {
+		return
+	}
+	o.busy = true
+	game := o.game
+	go func() {
+		sum, r, saw := readMoney(img)
+		o.money <- moneyRead{sum, r.Add(area.Min), saw, false, mon, game}
+	}()
+}
+
+// takeMoney разбирает, что удалось увидеть.
+func (o *overlayWin) takeMoney() {
+	var r moneyRead
+	select {
+	case r = <-o.money:
+	default:
+		return
+	}
+	o.busy = false
+	switch r.saw {
+	case sawNothing:
+		o.last = -1
+		return
+	case sawBlurry:
+		if r.full {
+			logf("деньги на экране вижу, цифры не разобрал")
+			o.say("Вижу строку с деньгами, но цифры не разобрал")
+			o.paint(true)
+		}
+		return
+	}
+	o.game = r.game
+	o.app.mu.Lock()
+	o.app.cfg.MoneyAt = [6]int{r.at.Min.X, r.at.Min.Y, r.at.Dx(), r.at.Dy(), int(r.mon.r - r.mon.l), int(r.mon.b - r.mon.t)}
+	o.app.mu.Unlock()
+	if r.full {
+		o.app.mu.Lock()
+		o.app.cfg.GameClass = className(r.game)
+		o.app.save()
+		o.app.mu.Unlock()
+	}
+	sure := r.full || r.sum == o.last
+	o.last = r.sum
+	if sure && o.app.seeMoney(r.sum) && o.shown {
+		o.say("Вижу твои деньги: " + num(r.sum))
+		o.paint(true)
+	}
+}
+
 func (o *overlayWin) tick() {
+	o.takeMoney()
+	o.peekMoney()
 	o.app.mu.Lock()
 	fresh, tabs, sound := o.app.fresh, len(o.app.subs), o.app.cfg.Sound
 	o.app.mu.Unlock()
@@ -500,6 +747,7 @@ func (o *overlayWin) tick() {
 		}
 		o.fresh = fresh
 	}
+	o.news()
 	if !o.shown {
 		return
 	}

@@ -72,6 +72,40 @@ type Quote struct {
 	Ahead  int     // сколько лотов стоит дешевле и уйдёт раньше
 }
 
+// livePrice говорит, почём берут прямо сейчас. Обычная оценка смотрит на
+// несколько дней и взлёт замечает поздно, а эта берёт последние продажи.
+// Одной дорогой продажи мало: нужно хотя бы три.
+func livePrice(pick func(Variant, int32) bool, lots []Lot, sales []Sale, now time.Time) (float64, bool) {
+	var use []Sale
+	for _, s := range sales {
+		if pick(s.V, s.Amount) && s.Time.Age(now) <= 72*time.Hour {
+			use = append(use, s)
+		}
+	}
+	use = dropJunk(use)
+	sort.SliceStable(use, func(i, j int) bool { return use[i].Time > use[j].Time })
+	n := 0
+	for n < len(use) && (n < 3 || (n < 15 && use[n].Time.Age(now) <= 6*time.Hour)) {
+		n++
+	}
+	if n < 3 {
+		return 0, false
+	}
+	price := quantile(units(use[:n]), 0.5)
+	// Если соседи продают дешевле, по этой цене не возьмут.
+	var others []float64
+	for _, l := range lots {
+		if l.Buyout > 0 && pick(l.V, l.Amount) {
+			others = append(others, l.Unit())
+		}
+	}
+	if len(others) > 0 {
+		sort.Float64s(others)
+		price = math.Min(price, quantile(others, 0.25))
+	}
+	return price, true
+}
+
 type quoteOpts struct {
 	Now      time.Time
 	Days     float64 // за сколько дней смотрим продажи

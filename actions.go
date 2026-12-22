@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -76,8 +77,8 @@ func (a *App) setConfig(set map[string]json.RawMessage) error {
 	defer a.mu.Unlock()
 	c := *a.cfg
 	fields := map[string]any{"minPercent": &c.MinPercent, "minProfit": &c.MinProfit, "auto": &c.Auto, "either": &c.Either,
-		"fee": &c.Fee, "reserve": &c.Reserve, "days": &c.Days, "minSales": &c.MinSales, "off": &c.Off,
-		"paint": &c.Paint, "sound": &c.Sound, "paused": &c.Paused, "background": &c.Background, "copy": &c.Copy, "overlay": &c.Overlay, "overlayKey": &c.OverlayKey, "discordOn": &c.DiscordOn}
+		"fee": &c.Fee, "reserve": &c.Reserve, "days": &c.Days, "minSales": &c.MinSales, "off": &c.Off, "gearRanks": &c.GearRanks, "artRanks": &c.ArtRanks,
+		"paint": &c.Paint, "sound": &c.Sound, "paused": &c.Paused, "background": &c.Background, "copy": &c.Copy, "overlay": &c.Overlay, "overlayKey": &c.OverlayKey, "readMoney": &c.ReadMoney, "discordOn": &c.DiscordOn}
 	for k, raw := range set {
 		p, ok := fields[k]
 		if !ok || json.Unmarshal(raw, p) != nil {
@@ -130,6 +131,45 @@ func (a *App) setBalance(v int64) error {
 	return nil
 }
 
+type drop struct {
+	sum int64
+	at  time.Time
+}
+
+// seeMoney принимает баланс, прочитанный с экрана. Говорит, изменился ли он.
+func (a *App) seeMoney(v int64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.market.Demo() || v < 0 || v > 1e13 {
+		return false
+	}
+	w := a.wallet()
+	w.Seen = time.Now().UnixMilli()
+	if w.Known && w.Balance == v {
+		return false
+	}
+	if w.Known && v < w.Balance {
+		a.drops = append(a.drops, drop{w.Balance - v, time.Now()})
+	}
+	w.Known, w.Balance = true, v
+	w.mark()
+	a.save()
+	a.bump()
+	return true
+}
+
+// paidAlready проверяет, не ушли ли эти деньги со счёта ещё до нажатия «Купил»:
+// тогда второй раз вычитать их нельзя.
+func (a *App) paidAlready(sum int64) bool {
+	for i, d := range a.drops {
+		if d.sum == sum && time.Since(d.at) < time.Hour {
+			a.drops = append(a.drops[:i:i], a.drops[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) buy(key string) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -142,7 +182,8 @@ func (a *App) buy(key string) (string, error) {
 			if a.hidden[key] {
 				return "", errors.New("Этот лот уже записан")
 			}
-			if w.Known && d.Buy > w.Balance {
+			paid := a.paidAlready(d.Buy)
+			if w.Known && !paid && d.Buy > w.Balance {
 				return "", errors.New("Не хватает " + money(d.Buy-w.Balance) + ". Если деньги есть, поправь баланс наверху")
 			}
 			bonus := ""
@@ -159,8 +200,8 @@ func (a *App) buy(key string) (string, error) {
 			}
 			w.Next++
 			w.Purchases = append(w.Purchases, Purchase{N: w.Next, ID: d.ID, Q: d.Q, P: d.P, Bonus: bonus, Amount: d.Amount,
-				Buy: d.Buy, Target: d.SellTotal, Bought: time.Now().UnixMilli(), DealKey: key, FromCash: w.Known})
-			if w.Known {
+				Buy: d.Buy, Target: d.SellTotal, Bought: time.Now().UnixMilli(), DealKey: key, FromCash: w.Known && !paid})
+			if w.Known && !paid {
 				w.Balance -= d.Buy
 			}
 			a.hidden[key] = true
@@ -220,7 +261,84 @@ func (a *App) sell(n, price int64) (string, error) {
 	return "", errors.New("Такой покупки нет")
 }
 
-func (a *App) setFav(id string, on bool, q int, below int64) error {
+// own записывает покупку, сделанную без подсказки Барыги. Баланс не трогаем:
+// эти деньги уже потрачены.
+func (a *App) own(id string, q, p int, amount, price, goal int64) (string, error) {
+	it := itemByID[id]
+	switch {
+	case it == nil:
+		return "", errors.New("Такого предмета нет")
+	case price <= 0 || price > 1e13 || goal < 0 || goal > 1e13:
+		return "", errors.New("Напиши, за сколько купил")
+	case amount < 1 || amount > 1e6:
+		return "", errors.New("Напиши, сколько штук")
+	case p < 0 || p > 15:
+		return "", errors.New("Заточка бывает от 0 до 15")
+	}
+	if it.Cat != "art" {
+		q = -1
+	} else if q < 0 || q >= len(qualityNames) {
+		q = 0
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	w := a.wallet()
+	w.Next++
+	w.Purchases = append(w.Purchases, Purchase{N: w.Next, ID: id, Q: q, P: p, Amount: int(amount), Buy: price, Goal: goal, Bought: time.Now().UnixMilli()})
+	a.track(id)
+	w.mark()
+	a.save()
+	a.bump()
+	return itoa(w.Next), nil
+}
+
+// setGoal меняет цену, о которой надо сказать. Ноль значит «реши сам».
+func (a *App) setGoal(n, goal int64) error {
+	if goal < 0 || goal > 1e13 {
+		return errors.New("Напиши сумму числом, можно коротко: 2кк или 500к")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	w := a.wallet()
+	for i := range w.Purchases {
+		if p := &w.Purchases[i]; p.N == n && p.SoldAt == 0 {
+			p.Goal, p.Told = goal, 0
+			a.save()
+			a.bump()
+			return nil
+		}
+	}
+	return errors.New("Такой покупки нет")
+}
+
+// ban прячет предмет насовсем или возвращает его обратно.
+func (a *App) ban(id string, on bool) error {
+	if itemByID[id] == nil {
+		return errors.New("Такого предмета нет")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.cfg.Banned = slices.DeleteFunc(slices.Clone(a.cfg.Banned), func(x string) bool { return x == id })
+	if on {
+		a.cfg.Banned = append(a.cfg.Banned, id)
+	}
+	a.save()
+	a.bump()
+	return nil
+}
+
+// track добавляет предмет в обход, если его там ещё нет, и просит проверить его пораньше.
+func (a *App) track(id string) {
+	if m, ok := a.market.(*demoMarket); ok {
+		m.ensure(id)
+	}
+	if a.st[id] == nil {
+		a.st[id] = &itemState{id: id}
+		a.order = append(a.order, id)
+	}
+}
+
+func (a *App) setFav(id string, on bool, q int, below, above int64) error {
 	if itemByID[id] == nil {
 		return errors.New("Такого предмета нет")
 	}
@@ -235,23 +353,20 @@ func (a *App) setFav(id string, on bool, q int, below int64) error {
 		}
 		if on {
 			was = true
-			out = append(out, Fav{ID: id, Q: q, Below: max(below, 0)})
+			out = append(out, Fav{ID: id, Q: q, Below: max(below, 0), Above: max(above, 0)})
 		}
 	}
 	if on && !was {
 		if len(out) >= 60 {
 			return errors.New("Следить можно за 60 предметами, убери что-нибудь лишнее")
 		}
-		out = append(out, Fav{ID: id, Q: q, Below: max(below, 0)})
+		out = append(out, Fav{ID: id, Q: q, Below: max(below, 0), Above: max(above, 0)})
 	}
 	a.cfg.Favs = out
 	delete(a.alerted, id)
-	if m, ok := a.market.(*demoMarket); ok && on {
-		m.ensure(id)
-	}
-	if on && a.st[id] == nil {
-		a.st[id] = &itemState{id: id}
-		a.order = append(a.order, id)
+	delete(a.alerted, "up "+id)
+	if on {
+		a.track(id)
 	}
 	a.save()
 	a.bump()

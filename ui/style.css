@@ -19,6 +19,13 @@
 [data-paint=pink]{--wall:#863f64;--deep:#672c4b;--lift:#954a71;--pick:#a65880;--line:#ab6488;--dim:#f0c9dc;--limeline:#863f64;--lime:#eedde4;--ink:#3d1a2c;--inkdim:#75505f;--paper:#f8eff3;--paperline:#cdaebb;--bad:#ffc2b3}
 [data-paint=graphite]{--wall:#363b40;--deep:#272b2f;--lift:#40464c;--pick:#4d555c;--line:#555d64;--dim:#bcc5cb;--limeline:#363b40;--lime:#d5d8da;--ink:#1f2326;--inkdim:#565e64}
 
+/* Просто чёрная: без побелки, светлым остаётся только текст. */
+[data-paint=black]{--wall:#000;--deep:#141414;--lift:#171717;--pick:#2b2b2b;--line:#333;--text:#f2f2f2;--dim:#a8a8a8;--limeline:#333;--lime:#000;--ink:#f2f2f2;--inkdim:#a8a8a8;--paper:#141414;--paperline:#555;--badink:#ff9d85}
+[data-paint=black] nav button[aria-current=page]{background:var(--pick)}
+[data-paint=black] .slot.slot{background:#262626}
+[data-paint=black] #banner.bad{background:#7d2413}
+[data-paint=black] .drop,[data-paint=black] .tip,[data-paint=black] #toast:not(.bad){box-shadow:0 0 0 1px #444}
+
 *{box-sizing:border-box;margin:0}
 html,body{height:100%}
 body{font:400 16px/1.4 Sofia,"Segoe UI",sans-serif;background:var(--wall);color:var(--text);display:flex;flex-direction:column;overflow:hidden}
@@ -41,6 +48,7 @@ nav{display:flex;gap:4px;flex:1}
 nav button{padding:8px 14px;font-weight:600;font-size:17px;border-radius:4px;color:var(--inkdim);white-space:nowrap}
 nav button:hover{color:var(--ink)}
 nav button[aria-current=page]{background:var(--wall);color:var(--text)}
+nav b.hot{background:var(--cash);color:var(--cashink);padding:1px 7px;border-radius:9px}
 nav b{margin-left:7px;font-weight:700;font-variant-numeric:tabular-nums}
 .cash{display:flex;align-items:center;gap:10px}
 .cash label{color:var(--inkdim);white-space:nowrap}
@@ -94,6 +102,13 @@ select.in{padding-right:6px}
 .slot{width:52px;height:52px;background:var(--deep);border-radius:4px;border-bottom:3px solid var(--rk,#8fa49c);display:grid;place-items:center;flex:none}
 .slot img{width:46px;height:46px;object-fit:contain;display:block}
 .rk-newbie{--rk:#76c663}.rk-stalker{--rk:#5fa9ef}.rk-veteran{--rk:#cf78e6}.rk-master{--rk:#ef6262}.rk-legend{--rk:#f6c945}
+.rkw{display:flex;gap:6px 12px;align-items:center;flex-wrap:wrap;color:var(--dim)}
+.rks{display:flex;gap:5px;flex-wrap:wrap}
+.rk{padding:6px 10px;border-radius:4px;font-size:15px;line-height:1.2;color:var(--dim);box-shadow:inset 0 0 0 1px var(--line)}
+.rk::before{content:"";display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:7px;background:var(--rk,#c3cdc6);opacity:.75}
+.rk:hover{color:var(--text)}
+.rk[aria-pressed=true]{background:var(--rk,#c3cdc6);color:#14201f;font-weight:600;box-shadow:none}
+.rk[aria-pressed=true]::before{background:#14201f;opacity:1}
 .empty{padding:26px 10px;max-width:60ch}
 .empty h2{margin-bottom:8px}
 .empty p+p{margin-top:8px}
@@ -156,6 +171,11 @@ td .slot{width:44px;height:44px}td .slot img{width:38px;height:38px}
 .hit{color:var(--cash);font-weight:700}
 td .in{width:118px;text-align:right;padding:6px 9px}
 td select.in{width:auto;text-align:left}
+.under{margin-bottom:12px;max-width:70ch}
+.own{display:flex;gap:12px 18px;flex-wrap:wrap;align-items:flex-end}
+.own label{display:grid;gap:4px;color:var(--dim);font-size:14.5px}
+.own label .in{color:var(--text);font-size:16px}
+.own .who{margin-right:6px}
 .sellf{display:flex;gap:8px;justify-content:flex-end}
 .sellf .btn{padding:7px 14px}
 .up{color:var(--cash);font-weight:600}.down{color:var(--bad);font-weight:600}
@@ -201,6 +221,8 @@ section>h2{margin-bottom:8px}
 .paints button{display:flex;align-items:center;gap:9px;padding:7px 13px 7px 8px;border-radius:5px;background:var(--deep)}
 .paints button[aria-pressed=true]{box-shadow:0 0 0 2px var(--cash)}
 .paints i{width:28px;height:28px;border-radius:3px;background:linear-gradient(#d8ded7 0 40%,var(--c) 40%)}
+.paints [data-paint-set=black] i{background:#000;box-shadow:inset 0 0 0 1px #666}
+.paints .slot{width:30px;height:30px}.paints .slot img{width:25px;height:25px}
 
 #toast{position:fixed;left:50%;bottom:54px;transform:translate(-50%,20px);background:var(--paper);color:var(--ink);padding:12px 18px;border-radius:5px;font-weight:600;opacity:0;pointer-events:none;transition:opacity .16s,transform .16s;display:flex;gap:16px;max-width:min(92vw,640px);box-shadow:0 12px 34px rgba(0,0,0,.4);z-index:20}
 #toast.on{opacity:1;transform:translate(-50%,0);pointer-events:auto}

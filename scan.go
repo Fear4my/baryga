@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"math/rand"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -42,6 +43,8 @@ type App struct {
 	notified map[string]time.Time
 	alerted  map[string]int64
 	notes    []note
+	alerts   []alert // последние важные сообщения: их видно на странице и поверх игры
+	alertSeq int64
 	fatal    error  // ключ не подходит
 	netErr   string // последняя беда со связью
 	netAt    time.Time
@@ -57,6 +60,7 @@ type App struct {
 	lim      *limiter
 	cancel   context.CancelFunc
 	itemTTL  map[string]*itemPage
+	drops    []drop // сколько и когда ушло со счёта, по данным с экрана
 	up       updater
 	over     overlayer   // окошко поверх игры, nil если его нет
 	quit     chan string // сюда приходит просьба закрыться; непустая строка это что запустить вместо себя
@@ -124,6 +128,9 @@ func (a *App) restart() {
 		for _, f := range a.cfg.Favs {
 			m.ensure(f.ID)
 		}
+		for id := range a.held() {
+			m.ensure(id)
+		}
 	}
 	ids := a.market.Universe()
 	if ids == nil {
@@ -167,6 +174,38 @@ func (a *App) catOff(cat string) bool {
 	return false
 }
 
+// held это предметы, которые уже куплены и ждут продажи.
+func (a *App) held() map[string]bool {
+	out := map[string]bool{}
+	for _, p := range a.wallet().Purchases {
+		if p.SoldAt == 0 {
+			out[p.ID] = true
+		}
+	}
+	return out
+}
+
+func (a *App) banned(id string) bool { return slices.Contains(a.cfg.Banned, id) }
+
+// skip говорит, что предмет не нужен совсем. Такие и не проверяем:
+// остальным достаётся больше запросов.
+func (a *App) skip(id string) bool {
+	cat := catOf(id)
+	return a.catOff(cat) || a.banned(id) || (isGear(cat) && !slices.Contains(a.cfg.GearRanks, rankName(id, -1)))
+}
+
+// wanted решает, показывать ли сделку. За чем человек следит сам,
+// то фильтры по категориям и редкости не прячут.
+func (a *App) wanted(d Deal) bool {
+	if a.banned(d.ID) || !a.passes(d) {
+		return false
+	}
+	if a.isFav(d.ID) {
+		return true
+	}
+	return !a.skip(d.ID) && (catOf(d.ID) != "art" || slices.Contains(a.cfg.ArtRanks, rankName(d.ID, d.Q)))
+}
+
 // interval говорит, как часто предмет стоит проверять.
 func (a *App) interval(s *itemState, fav bool, cash int64) time.Duration {
 	var d time.Duration
@@ -197,7 +236,7 @@ func (a *App) next() *itemState {
 		return nil
 	}
 	now := time.Now()
-	favs := map[string]bool{}
+	favs := a.held() // купленное проверяем так же часто, как избранное
 	for _, f := range a.cfg.Favs {
 		favs[f.ID] = true
 	}
@@ -213,7 +252,7 @@ func (a *App) next() *itemState {
 	for _, id := range a.order {
 		s := a.st[id]
 		cat := catOf(id)
-		if s.busy || (!favs[id] && a.catOff(cat)) || (part && (cat == "art" || cat == "weapon" || cat == "armor")) {
+		if s.busy || (!favs[id] && a.skip(id)) || (part && (cat == "art" || cat == "weapon" || cat == "armor")) {
 			continue
 		}
 		r := 1.5
@@ -326,7 +365,11 @@ func fetchSales(ctx context.Context, m Market, id string, days float64, pages in
 func (a *App) scan(ctx context.Context, s *itemState, gen int) error {
 	a.mu.Lock()
 	m, days, fee, minSales := a.market, a.cfg.Days, a.cfg.Fee, a.cfg.MinSales
-	fav := a.isFav(s.id)
+	held, rise := a.held()[s.id], false
+	fav := a.isFav(s.id) || held
+	for _, f := range a.cfg.Favs {
+		rise = rise || (f.ID == s.id && f.Above > 0)
+	}
 	sales, covered, histAt := s.sales, s.covered, s.histAt
 	hot := len(s.deals) > 0
 	a.mu.Unlock()
@@ -334,6 +377,9 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int) error {
 	lp, hp, histTTL := 2, 2, time.Hour
 	if fav || hot {
 		lp, hp, histTTL = 4, 4, 10*time.Minute
+	}
+	if held || rise {
+		histTTL = 3 * time.Minute // взлёт видно по свежим продажам, поэтому перечитываем их чаще
 	}
 	lots, total, err := fetchLots(ctx, m, s.id, lp)
 	if errors.Is(err, errNoItem) {
@@ -400,7 +446,7 @@ func (a *App) announce(s *itemState, old map[string]int64, first bool) {
 	cash := a.spendable()
 	for i := range s.deals {
 		d := s.deals[i]
-		if _, was := old[d.Key]; was || a.hidden[d.Key] || !a.passes(d) || (w.Known && d.Buy > cash) {
+		if _, was := old[d.Key]; was || a.hidden[d.Key] || !a.wanted(d) || (w.Known && d.Buy > cash) {
 			continue
 		}
 		if _, was := a.notified[d.Key]; was {
@@ -410,8 +456,14 @@ func (a *App) announce(s *itemState, old map[string]int64, first bool) {
 		a.fresh++
 		a.notes = append(a.notes, note{deal: &d})
 	}
+	now := time.Now()
+	a.checkHeld(s, now)
 	for _, f := range a.cfg.Favs {
-		if f.ID != s.id || f.Below <= 0 {
+		if f.ID != s.id {
+			continue
+		}
+		a.checkAbove(f, s, now)
+		if f.Below <= 0 {
 			continue
 		}
 		var best *Lot
@@ -425,12 +477,140 @@ func (a *App) announce(s *itemState, old map[string]int64, first bool) {
 			continue
 		}
 		if prev := a.alerted[f.ID]; prev == 0 || int64(best.Unit()) < prev {
-			a.alerted[f.ID] = int64(best.Unit())
-			a.fresh++
-			a.notes = append(a.notes, note{id: f.ID, v: best.V,
-				watch: "Подешевело до " + money(int64(best.Unit())) + " за штуку, лот целиком " + money(best.Buyout)})
+			u := int64(best.Unit())
+			a.alerted[f.ID] = u
+			text, brief := "Есть лот за "+money(best.Buyout), "Есть лот за "+short(best.Buyout)
+			if best.Amount > 1 {
+				text, brief = text+", по "+money(u)+" за штуку", brief+", по "+short(u)+" за штуку"
+			}
+			a.tell(alert{ID: f.ID, Q: int(best.V.Q), P: int(best.V.P), Head: "Подешевело", Text: text, Short: brief})
 		}
 	}
+}
+
+// alert это сообщение, которое нельзя пропустить: о цене на купленное
+// или на то, за чем человек следит.
+type alert struct {
+	Seq   int64  `json:"seq"`
+	N     int64  `json:"n"` // номер покупки, 0 если это «слежу»
+	ID    string `json:"id"`
+	Q     int    `json:"q"`
+	P     int    `json:"p"`
+	At    int64  `json:"at"`
+	Head  string `json:"head"`
+	Text  string `json:"text"`
+	Short string `json:"-"` // то же самое покороче, для окошка поверх игры
+}
+
+// tell разносит сообщение повсюду: на страницу, поверх игры и в Дискорд.
+func (a *App) tell(al alert) {
+	a.alertSeq++
+	al.Seq, al.At = a.alertSeq, time.Now().UnixMilli()
+	a.alerts = append(a.alerts, al)
+	if len(a.alerts) > 20 {
+		a.alerts = a.alerts[len(a.alerts)-20:]
+	}
+	a.fresh++
+	a.notes = append(a.notes, note{id: al.ID, v: Variant{Q: int16(al.Q), P: int16(al.P)}, watch: al.Head + ". " + al.Text})
+}
+
+// nowUnit это цена за штуку, по которой купленное стоит выставлять сейчас.
+func (a *App) nowUnit(p *Purchase, s *itemState, now time.Time) (int64, bool) {
+	if s == nil || s.scanned.IsZero() {
+		return 0, false
+	}
+	v := Variant{Q: int16(p.Q), P: int16(p.P), Bonus: bonusOf(p.Bonus)}
+	lot := Lot{Amount: int32(p.Amount), Buyout: p.Buy, End: stamp(now.Add(time.Hour)), V: v}
+	q, ok := quoteLot(lot, -1, s.lots, s.sales, a.opts(s, now))
+	price := q.Sell
+	same := func(x Variant, n int32) bool { return x == v && bucket(n) == bucket(int32(p.Amount)) }
+	if live, sure := livePrice(same, s.lots, s.sales, now); sure && (!ok || live > price*1.05) {
+		price, ok = live, true
+	}
+	return int64(price), ok
+}
+
+// checkHeld смотрит, не взлетело ли то, что лежит в покупках.
+func (a *App) checkHeld(s *itemState, now time.Time) {
+	w := a.wallet()
+	for i := range w.Purchases {
+		p := &w.Purchases[i]
+		if p.ID != s.id || p.SoldAt != 0 {
+			continue
+		}
+		unit, ok := a.nowUnit(p, s, now)
+		if !ok {
+			continue
+		}
+		total := unit * int64(p.Amount)
+		if p.Target == 0 { // покупку вписали руками, это её первая цена
+			p.Target = total
+			a.save()
+		}
+		if p.Told > 0 && total < p.Told-p.Told/10 {
+			p.Told = 0 // цена вернулась, следующий взлёт снова будет новостью
+			a.save()
+		}
+		net := netOf(total, a.cfg.Fee) - p.Buy
+		if total < p.threshold() || (p.Goal == 0 && net <= 0) {
+			continue
+		}
+		head := "Цена взлетела"
+		if p.Goal > 0 && p.Told == 0 {
+			head = "Дошло до твоей цены"
+		}
+		p.Told = total
+		a.save()
+		res, brief := "чистыми выйдет +"+money(net), "чистыми +"+short(net)
+		if net < 0 {
+			res, brief = "но это в минус "+money(-net), "в минус "+short(-net)
+		}
+		a.tell(alert{N: p.N, ID: p.ID, Q: p.Q, P: p.P, Head: head, Text: "Выставляй за " + money(total) + ", " + res,
+			Short: "Выставляй за " + short(total) + ", " + brief})
+	}
+}
+
+// favPrice это живая цена предмета, за которым следят, за штуку. У брони и
+// оружия смотрим на незаточенные, если их продаётся достаточно.
+func favPrice(f Fav, s *itemState, now time.Time) (float64, bool) {
+	// Разное качество стоит по-разному, поэтому при «любом» берём самое ходовое.
+	want, byQ := int16(f.Q), map[int16]int{}
+	if f.Q < 0 {
+		for _, x := range s.sales {
+			if byQ[x.V.Q]++; byQ[x.V.Q] > byQ[want] {
+				want = x.V.Q
+			}
+		}
+	}
+	fits := func(v Variant) bool { return v.Q == want }
+	plain := 0
+	for _, x := range s.sales {
+		if fits(x.V) && x.V.P == 0 {
+			plain++
+		}
+	}
+	return livePrice(func(v Variant, _ int32) bool { return fits(v) && (plain < 3 || v.P == 0) }, s.lots, s.sales, now)
+}
+
+func (a *App) checkAbove(f Fav, s *itemState, now time.Time) {
+	if f.Above <= 0 {
+		return
+	}
+	key := "up " + f.ID
+	v, ok := favPrice(f, s, now)
+	if !ok {
+		return
+	}
+	u, prev := int64(v), a.alerted[key]
+	if u < f.Above-f.Above/20 {
+		delete(a.alerted, key)
+		return
+	}
+	if u < f.Above || (prev > 0 && u < prev+prev/10) {
+		return
+	}
+	a.alerted[key] = u
+	a.tell(alert{ID: f.ID, Q: f.Q, Head: "Цена взлетела", Text: "Сейчас берут по " + money(u) + " за штуку", Short: "Сейчас берут по " + short(u) + " за штуку"})
 }
 
 func (a *App) minProfit() int64 {
