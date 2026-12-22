@@ -27,7 +27,10 @@ import (
 // go build -ldflags "-X main.updateRepo=имя/baryga"
 var updateRepo = "Fear4my/baryga"
 
-var githubAPI = "https://api.github.com"
+var (
+	githubAPI = "https://api.github.com"
+	githubWeb = "https://github.com"
+)
 
 type release struct {
 	version, notes, url, sum string
@@ -93,29 +96,82 @@ func newer(a, b string) bool {
 	return false
 }
 
-var versionRe = regexp.MustCompile(`^\d+(\.\d+){1,3}$`)
+var (
+	versionRe = regexp.MustCompile(`^\d+(\.\d+){1,3}$`)
+	sumRe     = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
 
+// check смотрит, нет ли версии новее. Сначала читает update.json, который лежит
+// рядом с выпуском: обычные файлы GitHub отдаёт без счёта. А его API пускает с
+// одного адреса только 60 раз в час, поэтому туда идём, лишь когда файла нет.
 func (u *updater) check(ctx context.Context) error {
 	if updateRepo == "" {
 		return errors.New("Место для обновлений ещё не настроено")
 	}
 	ctx, stop := context.WithTimeout(ctx, 20*time.Second)
 	defer stop()
-	req, _ := http.NewRequestWithContext(ctx, "GET", githubAPI+"/repos/"+updateRepo+"/releases/latest", nil)
-	req.Header.Set("Accept", "application/vnd.github+json")
+	r, err := fromFile(ctx)
+	if err != nil {
+		logf("обновления, файл: %v", err)
+		r, err = fromAPI(ctx)
+	}
+	if err != nil {
+		return err
+	}
+	if r != nil && !newer(r.version, appVersion) {
+		r = nil
+	}
+	if r != nil && r.sum == "" {
+		return errors.New("Версия " + r.version + " ещё собирается, попробуй через пару минут")
+	}
+	u.mu.Lock()
+	u.found = r
+	u.mu.Unlock()
+	return nil
+}
+
+func ask(ctx context.Context, url string, out any) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
 	req.Header.Set("User-Agent", "Baryga/"+appVersion)
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		logf("обновления: %v", err)
-		return errors.New("Не достучался до GitHub, проверь интернет")
+		return nil, err
 	}
 	defer res.Body.Close()
-	if res.StatusCode == 404 {
-		return nil // выпусков ещё не было
-	}
 	if res.StatusCode != 200 {
-		return fmt.Errorf("GitHub ответил ошибкой %d, попробуй позже", res.StatusCode)
+		return res, fmt.Errorf("ответ %d", res.StatusCode)
 	}
+	return res, json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(out)
+}
+
+const maxUpdate = 200 << 20
+
+func fromFile(ctx context.Context) (*release, error) {
+	var r struct {
+		Version string `json:"version"`
+		Notes   string `json:"notes"`
+		Files   map[string]struct {
+			Size int64  `json:"size"`
+			Sum  string `json:"sha256"`
+		} `json:"files"`
+	}
+	page := githubWeb + "/" + updateRepo + "/releases"
+	if _, err := ask(ctx, page+"/latest/download/update.json", &r); err != nil {
+		return nil, err
+	}
+	f := r.Files[assetName()]
+	if !versionRe.MatchString(r.Version) || !sumRe.MatchString(f.Sum) || f.Size <= 0 || f.Size > maxUpdate {
+		return nil, errors.New("в update.json не то, что нужно")
+	}
+	return &release{version: r.Version, notes: strings.TrimSpace(r.Notes), sum: f.Sum, size: f.Size,
+		url: page + "/download/v" + r.Version + "/" + assetName()}, nil
+}
+
+// fromAPI возвращает выпуск без суммы, если файлы к нему ещё не выложены.
+func fromAPI(ctx context.Context) (*release, error) {
 	var r struct {
 		Tag    string `json:"tag_name"`
 		Body   string `json:"body"`
@@ -126,27 +182,35 @@ func (u *updater) check(ctx context.Context) error {
 			URL    string `json:"browser_download_url"`
 		} `json:"assets"`
 	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&r); err != nil {
-		return errors.New("GitHub ответил непонятно, попробуй позже")
+	res, err := ask(ctx, githubAPI+"/repos/"+updateRepo+"/releases/latest", &r)
+	switch {
+	case res == nil:
+		logf("обновления: %v", err)
+		return nil, errors.New("Не достучался до GitHub, проверь интернет")
+	case res.StatusCode == 404:
+		return nil, nil // выпусков ещё не было
+	case res.StatusCode == 403 || res.StatusCode == 429:
+		wait := 60
+		if at, e := strconv.ParseInt(res.Header.Get("X-Ratelimit-Reset"), 10, 64); e == nil {
+			wait = min(max(int(time.Until(time.Unix(at, 0)).Minutes())+1, 1), 60)
+		}
+		return nil, fmt.Errorf("GitHub просит подождать, его слишком часто спрашивали. Попробуй через %d мин.", wait)
+	case res.StatusCode != 200:
+		return nil, fmt.Errorf("GitHub ответил ошибкой %d, попробуй позже", res.StatusCode)
+	case err != nil:
+		return nil, errors.New("GitHub ответил непонятно, попробуй позже")
 	}
 	ver := strings.TrimPrefix(r.Tag, "v")
-	if !versionRe.MatchString(ver) || !newer(ver, appVersion) {
-		u.mu.Lock()
-		u.found = nil
-		u.mu.Unlock()
-		return nil
+	if !versionRe.MatchString(ver) {
+		return nil, nil
 	}
+	out := &release{version: ver, notes: strings.TrimSpace(r.Body)}
 	for _, f := range r.Assets {
-		sum, ok := strings.CutPrefix(f.Digest, "sha256:")
-		if f.Name != assetName() || !ok || f.Size <= 0 || f.Size > 200<<20 {
-			continue
+		if sum, ok := strings.CutPrefix(f.Digest, "sha256:"); ok && f.Name == assetName() && f.Size > 0 && f.Size <= maxUpdate {
+			out.url, out.sum, out.size = f.URL, sum, f.Size
 		}
-		u.mu.Lock()
-		u.found = &release{version: ver, notes: strings.TrimSpace(r.Body), url: f.URL, sum: sum, size: f.Size}
-		u.mu.Unlock()
-		return nil
 	}
-	return errors.New("Новая версия есть, но файл к ней ещё не выложен")
+	return out, nil
 }
 
 type counter struct{ u *updater }

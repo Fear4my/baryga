@@ -130,6 +130,9 @@ func main() {
 	version := flag.Bool("version", false, "напечатать версию и выйти")
 	flag.StringVar(&githubAPI, "github", githubAPI, "адрес GitHub, для проверок")
 	flag.Parse()
+	if githubAPI != "https://api.github.com" {
+		githubWeb = githubAPI
+	}
 	if *version {
 		fmt.Println(appVersion)
 		return

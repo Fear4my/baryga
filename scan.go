@@ -64,9 +64,10 @@ type App struct {
 	started    time.Time
 	region     string // чей аукцион сейчас смотрим
 	saving     sync.Mutex
-	knew       int   // сколько предметов можно было не проверять: помним с прошлого раза
-	fresh      int64 // счётчик новых сделок по карману, для звука
-	fats       int64 // счётчик жирных лотов, у них звук свой
+	alive      time.Time // когда последний раз видели хоть чей-то лот
+	knew       int       // сколько предметов можно было не проверять: помним с прошлого раза
+	fresh      int64     // счётчик новых сделок по карману, для звука
+	fats       int64     // счётчик жирных лотов, у них звук свой
 	hookErr    string
 	version    int64
 	subs       map[chan struct{}]bool
@@ -255,7 +256,7 @@ func (a *App) interval(s *itemState, fav bool, cash int64) time.Duration {
 	case s.perDay > 0:
 		d = 30 * time.Minute
 	case s.never:
-		return 24 * time.Hour // вдруг после обновления игры начнут продавать
+		return 7 * 24 * time.Hour // вдруг после обновления игры начнут продавать
 	case s.histAt.IsZero() && s.total > 0:
 		d = 10 * time.Minute // лоты видели, а продажи ещё нет
 	case s.histAt.IsZero():
@@ -509,6 +510,12 @@ func (a *App) probe(ctx context.Context, m Market, s *itemState, gen int) error 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.gen == gen {
+		if total == 0 && time.Since(a.alive) > 15*time.Minute {
+			// Давно не видели вообще ни одного лота. Похоже, барахлит сам
+			// аукцион, а решение тут на неделю, поэтому посмотрим ещё раз позже.
+			s.scanned = time.Time{}
+			return nil
+		}
 		s.histAt, s.never = time.Now(), total == 0
 		a.lastAt = s.histAt
 		a.bump()
@@ -673,7 +680,7 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int, dig bool) error {
 	}
 	s.perDay = float64(len(sales)) / math.Max(covered, 1.0/24)
 	if a.lastAt = now; total > 0 {
-		a.lastID = s.id
+		a.lastID, a.alive = s.id, now
 	}
 	if a.settle(s, seen, whole, total, now) {
 		s.histAt, s.scanned = time.Time{}, now.Add(-time.Minute) // лот пропал, проверяем почаще

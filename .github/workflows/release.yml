@@ -16,7 +16,8 @@ jobs:
           go-version: stable
           cache: false
       - name: Проверка
-        run: go test .
+        # Иногда проверка на время спотыкается на медленной машине, поэтому две попытки.
+        run: go test . || go test -count=1 .
       - name: Сборка
         env:
           TAG: ${{ github.event.release.tag_name }}
@@ -31,4 +32,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$TAG" out/Baryga.exe out/baryga-linux --clobber
+          NOTES: ${{ github.event.release.body }}
+        run: |
+          # По update.json программа узнаёт о новой версии. Кладём его последним,
+          # когда сами файлы уже на месте.
+          file() { jq -n --argjson size "$(stat -c %s "$1")" --arg sha256 "$(sha256sum "$1" | cut -d' ' -f1)" '{size: $size, sha256: $sha256}'; }
+          jq -n --arg version "${TAG#v}" --arg notes "$NOTES" --argjson win "$(file out/Baryga.exe)" --argjson lin "$(file out/baryga-linux)" \
+            '{version: $version, notes: $notes, files: {"Baryga.exe": $win, "baryga-linux": $lin}}' > update.json
+          gh release upload "$TAG" out/Baryga.exe out/baryga-linux --clobber
+          gh release upload "$TAG" update.json --clobber

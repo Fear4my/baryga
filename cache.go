@@ -14,7 +14,7 @@ import (
 
 const (
 	cacheVer  = 1
-	neverLife = 14 * 24 * time.Hour // сколько помним, что предмет не продаётся
+	neverLife = 30 * 24 * time.Hour // сколько помним, что предмет не продаётся
 	cacheLife = 24 * time.Hour
 	oldSales  = 6 * time.Hour // настолько старой истории хватает для первого взгляда
 )
