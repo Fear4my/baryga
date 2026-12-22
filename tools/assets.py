@@ -14,7 +14,9 @@ for x in L:
     if not name.strip(): continue
     p=x['data'].split('/'); id=p[-1][:-5]; ip=f'{src}/ru{x["icon"]}'
     has=os.path.exists(ip)
-    items.append({'id':id,'n':name.strip(),'e':en.strip(),'c':CAT[p[2]],'r':x['color'].replace('RANK_','').lower(),'i':x['icon'][7:-4] if has else ''})
+    # мебель для убежища и оружие арены почти наверняка не продаются, их проверяем последними
+    odd='core.tooltip.hideout_furniture' in open(f'{src}/ru{x["data"]}').read() or name.strip().endswith('(А)')
+    items.append({'id':id,'n':name.strip(),'e':en.strip(),'c':CAT[p[2]],'r':x['color'].replace('RANK_','').lower(),'i':x['icon'][7:-4] if has else '',**({'x':1} if odd else {})})
     if has: jobs.append((ip,f'{out}/icons/{id}.webp'))
 def conv(j):
     im=Image.open(j[0]).convert('RGBA'); im.thumbnail((112,112),Image.LANCZOS); im.save(j[1],'WEBP',quality=78,method=4)

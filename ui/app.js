@@ -198,7 +198,7 @@ function paint() {
   $('#soundB').textContent = S.config.sound ? 'Выключить звук' : 'Включить звук';
   $('#pauseB').textContent = S.config.paused ? 'Продолжить поиск' : 'Пауза';
   const busy = S.lastId ? `, последний: ${esc(nameOf(S.lastId))}` : '';
-  $('#status').innerHTML = S.config.paused ? 'Поиск на паузе' : `Проверено ${num(S.scanned)} из ${num(S.total)} предметов${busy}`;
+  $('#status').innerHTML = S.config.paused ? 'Поиск на паузе' : `Проверено ${num(S.scanned)} из ${num(S.total)} предметов${S.never ? `, ещё ${num(S.never)} на аукционе не бывает` : ''}${busy}`;
   banner(); farmBar();
   paintLimits();
   if (itemView) return;

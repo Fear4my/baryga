@@ -17,6 +17,7 @@ type Item struct {
 	Cat  string `json:"c"`
 	Rank string `json:"r"`
 	Icon string `json:"i"`
+	Odd  int    `json:"x"` // 1: почти наверняка не продаётся
 }
 
 //go:embed ui/items.json

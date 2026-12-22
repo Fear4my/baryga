@@ -29,6 +29,7 @@ type stateView struct {
 	HookErr string         `json:"hookErr"`
 	Total   int            `json:"total"`
 	Scanned int            `json:"scanned"`
+	Never   int            `json:"never"` // этих на аукционе не бывает, их не считаем
 	LastID  string         `json:"lastId"`
 	LastAt  int64          `json:"lastAt"`
 	Fresh   int64          `json:"fresh"`
@@ -122,6 +123,10 @@ func (a *App) view() stateView {
 	for _, id := range a.order {
 		s := a.st[id]
 		if a.skip(id) && !held[id] && !a.farmed(id) && !inCases(id) && !a.isFav(id) {
+			continue
+		}
+		if s.never && !held[id] && !a.isFav(id) {
+			v.Never++
 			continue
 		}
 		v.Total++

@@ -14,6 +14,7 @@ import (
 
 const (
 	cacheVer  = 1
+	neverLife = 14 * 24 * time.Hour // сколько помним, что предмет не продаётся
 	cacheLife = 24 * time.Hour
 	oldSales  = 6 * time.Hour // настолько старой истории хватает для первого взгляда
 )
@@ -49,6 +50,7 @@ type cacheFile struct {
 	Region string
 	Saved  time.Time
 	Items  map[string]cachedItem
+	Never  map[string]time.Time // чего на аукционе не бывает и когда это проверяли
 }
 
 func packSales(c *cachedItem, sales []Sale, at map[Variant]uint16) []cachedSale {
@@ -98,15 +100,20 @@ func (a *App) saveCache() {
 		n  int
 	}
 	var all []snap
+	never := map[string]time.Time{}
 	for id, s := range a.st {
+		if s.never {
+			never[id] = s.scanned
+			continue
+		}
 		if !s.scanned.IsZero() || !s.histAt.IsZero() {
 			all = append(all, snap{id, *s, len(s.deals)})
 		}
 	}
 	path := a.cachePath()
-	f := cacheFile{Ver: cacheVer, Region: a.region, Saved: time.Now(), Items: map[string]cachedItem{}}
+	f := cacheFile{Ver: cacheVer, Region: a.region, Saved: time.Now(), Items: map[string]cachedItem{}, Never: never}
 	a.mu.Unlock()
-	if len(all) == 0 {
+	if len(all)+len(never) == 0 {
 		return
 	}
 	for _, x := range all {
@@ -152,8 +159,16 @@ func (a *App) loadCache() {
 		return
 	}
 	var f cacheFile
-	if gob.NewDecoder(z).Decode(&f) != nil || f.Ver != cacheVer || f.Region != a.region || time.Since(f.Saved) > cacheLife || time.Since(f.Saved) < 0 {
+	if gob.NewDecoder(z).Decode(&f) != nil || f.Ver != cacheVer || f.Region != a.region || time.Since(f.Saved) < 0 {
 		return
+	}
+	for id, at := range f.Never {
+		if s := a.st[id]; s != nil && time.Since(at) < neverLife {
+			s.never, s.scanned, s.histAt = true, at, at
+		}
+	}
+	if time.Since(f.Saved) > cacheLife {
+		return // цены устарели, а то, что не продаётся, помним дольше
 	}
 	n := 0
 	for id, c := range f.Items {
@@ -175,7 +190,7 @@ func (a *App) loadCache() {
 		}
 		n++
 	}
-	logf("вспомнил %d предметов", n)
+	logf("вспомнил %d предметов, ещё %d не продаются", n, len(f.Never))
 }
 
 // keepCache сохраняет узнанное раз в несколько минут: программу могут закрыть

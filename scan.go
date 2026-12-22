@@ -38,6 +38,7 @@ type itemState struct {
 	need     []demand     // и какой на него спрос
 	cheapest int64
 	lucky    bool // в прошлый запуск тут были выгодные лоты
+	never    bool // ни лотов, ни продаж: на аукцион его не выставить
 }
 
 type App struct {
@@ -253,6 +254,8 @@ func (a *App) interval(s *itemState, fav bool, cash int64) time.Duration {
 		d = 10 * time.Minute
 	case s.perDay > 0:
 		d = 30 * time.Minute
+	case s.never:
+		return 24 * time.Hour // вдруг после обновления игры начнут продавать
 	case s.histAt.IsZero() && s.total > 0:
 		d = 10 * time.Minute // лоты видели, а продажи ещё нет
 	case s.histAt.IsZero():
@@ -326,15 +329,23 @@ func (a *App) next(digger bool) (best *itemState, dig bool) {
 			if s.lucky {
 				r += 4
 			}
+			if it := itemByID[id]; it != nil && it.Odd != 0 && s.perDay == 0 {
+				r = 2.2 // мебель и подобное в самом конце
+			}
 			if favs[id] {
 				r = 100
 			}
+		} else if s.mute() && !favs[id] && !tabs[id] {
+			r = 2 // сразу после первого круга выясняем, продают ли его вообще
 		} else {
 			every := a.interval(s, favs[id], cash)
 			if tabs[id] {
 				every = min(every, 10*time.Minute)
 			}
 			r = float64(now.Sub(s.scanned)) / float64(every)
+			if s.never && !favs[id] {
+				r = min(r, 1.2)
+			}
 		}
 		if r > bestR {
 			best, bestR = s, r
@@ -481,6 +492,30 @@ func fetchSales(ctx context.Context, m Market, id string, days float64, pages in
 	return all, covered, nil
 }
 
+// mute это предмет без единого лота, про который ещё не знаем, продавали ли его
+// хоть раз.
+func (s *itemState) mute() bool {
+	return !s.never && s.total == 0 && s.histAt.IsZero() && !s.scanned.IsZero()
+}
+
+// probe выясняет одним запросом, бывают ли у предмета продажи. В базе игры не
+// написано, что можно выставить на аукцион, а что нет: «Инвертор» помечен так
+// же, как вещи, которые продаются. Зато это видно по самому аукциону.
+func (a *App) probe(ctx context.Context, m Market, s *itemState, gen int) error {
+	_, total, err := m.History(ctx, s.id, 0)
+	if err != nil && !errors.Is(err, errNoItem) {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.gen == gen {
+		s.histAt, s.never = time.Now(), total == 0
+		a.lastAt = s.histAt
+		a.bump()
+	}
+	return nil
+}
+
 func (a *App) scan(ctx context.Context, s *itemState, gen int, dig bool) error {
 	a.mu.Lock()
 	m, days, fee, minSales := a.market, a.cfg.Days, a.cfg.Fee, a.cfg.MinSales
@@ -492,6 +527,10 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int, dig bool) error {
 	sales, covered, histAt := s.sales, s.covered, s.histAt
 	hot := len(s.deals) > 0
 	farm := a.farmed(s.id)
+	if s.mute() && !fav && !farm && !dig && !inCases(s.id) {
+		a.mu.Unlock()
+		return a.probe(ctx, m, s, gen)
+	}
 	// Первый взгляд дешёвый: лоты и одна страница продаж. А если помним продажи
 	// с прошлого запуска, то и вовсе одни лоты.
 	look := s.scanned.IsZero() && !fav && !farm && !dig
@@ -520,7 +559,7 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int, dig bool) error {
 	lots, total, err := fetchLots(ctx, m, s.id, lp, upTo)
 	if errors.Is(err, errNoItem) {
 		a.mu.Lock()
-		s.scanned, s.lots, s.deals = time.Now(), nil, nil
+		s.scanned, s.lots, s.deals, s.total = time.Now(), nil, nil, 0
 		a.mu.Unlock()
 		return nil
 	}
@@ -617,6 +656,7 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int, dig bool) error {
 	}
 	s.lots, s.total, s.sales, s.covered, s.histAt = lots, total, sales, covered, histAt
 	s.deals, s.scanned, s.cheapest = deals, now, cheapest
+	s.never = s.never && total == 0
 	s.deep, s.deepAt, s.deepCov = deep, deepAt, deepCov
 	if art && !deepAt.IsZero() {
 		if len(whole) >= total {
@@ -632,7 +672,9 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int, dig bool) error {
 		s.crate = caseOf(s.id, lots, s.long(), now)
 	}
 	s.perDay = float64(len(sales)) / math.Max(covered, 1.0/24)
-	a.lastID, a.lastAt = s.id, now
+	if a.lastAt = now; total > 0 {
+		a.lastID = s.id
+	}
 	if a.settle(s, seen, whole, total, now) {
 		s.histAt, s.scanned = time.Time{}, now.Add(-time.Minute) // лот пропал, проверяем почаще
 	}

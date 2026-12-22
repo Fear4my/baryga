@@ -1,6 +1,9 @@
 package main
 
 import (
+	"compress/gzip"
+	"context"
+	"encoding/gob"
 	"encoding/json"
 	"hash/fnv"
 	"math/rand"
@@ -23,6 +26,7 @@ type bigMarket struct {
 	lots  map[string]int
 	hist  map[string]int
 	good  map[string]bool
+	sold  map[string]bool // раньше не продавали, а теперь начали
 }
 
 func (b *bigMarket) kind(id string) (r *rand.Rand, perDay, base float64, dead bool) {
@@ -51,6 +55,7 @@ func (b *bigMarket) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 		b.hist[id]++
 	}
 	good := b.good[id]
+	dead = dead && !b.sold[id]
 	b.Unlock()
 	out := map[string]any{"total": 0}
 	if !dead && what == "lots" {
@@ -142,12 +147,16 @@ func TestRemember(t *testing.T) {
 	}
 	a, b := runBig(t, dir, report("с нуля"))
 	b.Lock()
+	early := 0
 	for id, n := range b.hist {
 		if _, _, _, dead := b.kind(id); dead && n > 0 && !a.wantsDeep(id) {
-			t.Fatalf("%s никто не продаёт, а историю прочитали", id)
+			early++
 		}
 	}
 	b.Unlock()
+	if early > 8 {
+		t.Errorf("первый круг ещё идёт, а про %d пустых предметов уже спросили продажи", early)
+	}
 	a.saveCache()
 	runBig(t, dir, report("снова"))
 	one, two := at["с нуля"], at["снова"]
@@ -157,6 +166,108 @@ func TestRemember(t *testing.T) {
 	}
 	if two[30] == 0 || two[30] > 90 || two[-1] < one[-1] {
 		t.Errorf("после перезапуска сделки нашлись поздно: %v, было %v", two, one)
+	}
+}
+
+// TestNever: чего на аукционе не бывает, то узнаём один раз и больше не трогаем.
+func TestNever(t *testing.T) {
+	dir := t.TempDir()
+	settled := func(a *App, b *bigMarket) bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		for _, id := range a.order {
+			if s := a.st[id]; !a.skip(id) && (s.scanned.IsZero() || s.mute()) {
+				return false
+			}
+		}
+		return true
+	}
+	a, b := runBig(t, dir, settled)
+	v := a.view()
+	dead := 0
+	a.mu.Lock()
+	for _, id := range a.order {
+		_, _, _, d := b.kind(id)
+		s := a.st[id]
+		if s.never && !d {
+			t.Errorf("%s продаётся, а мы решили, что нет", id)
+		}
+		if s.never {
+			dead++
+		}
+	}
+	a.cfg.Paused = true
+	a.mu.Unlock()
+	if dead < 400 || v.Never != dead || v.Scanned != v.Total {
+		t.Fatal(dead, v.Never, v.Scanned, v.Total)
+	}
+	a.saveCache()
+
+	c, d := runBig(t, dir, settled)
+	d.Lock()
+	for id := range d.lots {
+		if _, _, _, dead := d.kind(id); dead && !c.farmed(id) && !inCases(id) && !c.wantsDeep(id) {
+			t.Errorf("%s не продаётся, а его проверили снова", id)
+		}
+	}
+	d.Unlock()
+	if w := c.view(); w.Never != dead || w.Total != v.Total {
+		t.Fatal(w.Never, w.Total, v.Total)
+	}
+
+	t.Logf("не продаётся %d, второй круг за %d запросов", dead, d.hits)
+
+	// Через три дня цены уже забыты, а это нет.
+	r, err := os.Open(a.cachePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	z, _ := gzip.NewReader(r)
+	var f cacheFile
+	if err := gob.NewDecoder(z).Decode(&f); err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	f.Saved = time.Now().Add(-72 * time.Hour)
+	w, _ := os.Create(a.cachePath())
+	y := gzip.NewWriter(w)
+	gob.NewEncoder(y).Encode(f)
+	y.Close()
+	w.Close()
+	e := newApp(dir, "http://127.0.0.1:1")
+	e.cfg.ClientID, e.cfg.Secret, e.cfg.Paused = "1", "x", true
+	e.restart()
+	defer func() { e.mu.Lock(); e.cancel(); e.mu.Unlock() }()
+	var id string
+	kept := 0
+	for x, s := range e.st {
+		if s.never {
+			kept++
+			if !c.wantsDeep(x) {
+				id = x
+			}
+		} else if !s.histAt.IsZero() {
+			t.Fatal("старые цены вспоминать нельзя", x)
+		}
+	}
+	if kept != dead {
+		t.Error(kept, dead)
+	}
+
+	// А если вещь начали продавать, это видно.
+	d.Lock()
+	d.sold = map[string]bool{id: true}
+	d.Unlock()
+	c.mu.Lock()
+	gen, one := c.gen, c.st[id]
+	c.mu.Unlock()
+	if err := c.scan(context.Background(), one, gen, false); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if one.never || one.total == 0 {
+		t.Error("вещь начали продавать, а мы не заметили")
 	}
 }
 
