@@ -286,6 +286,7 @@ func (a *App) own(id string, q, p int, amount, price, goal int64) (string, error
 	w.Next++
 	w.Purchases = append(w.Purchases, Purchase{N: w.Next, ID: id, Q: q, P: p, Amount: int(amount), Buy: price, Goal: goal, Bought: time.Now().UnixMilli()})
 	a.track(id)
+	a.checkHeld(a.st[id], time.Now()) // цена может быть уже известна, тогда минуту ждать незачем
 	w.mark()
 	a.save()
 	a.bump()
@@ -303,6 +304,9 @@ func (a *App) setGoal(n, goal int64) error {
 	for i := range w.Purchases {
 		if p := &w.Purchases[i]; p.N == n && p.SoldAt == 0 {
 			p.Goal, p.Told = goal, 0
+			if s := a.st[p.ID]; s != nil {
+				a.checkHeld(s, time.Now())
+			}
 			a.save()
 			a.bump()
 			return nil

@@ -150,6 +150,11 @@ func TestPriceRise(t *testing.T) {
 	}
 	step(1800000, 0)
 	step(2050000, 1)
+	was := len(a.alerts)
+	if a.setGoal(1, 1900000); len(a.alerts) != was+1 || a.alerts[was].Head != "Дошло до твоей цены" {
+		t.Fatal("цена уже такая, а сообщения нет")
+	}
+	a.setGoal(1, 2000000)
 	b := loadConfig(a.dir + "/config.json")
 	if p := b.Wallets["demo"].Purchases[0]; p.Goal != 2000000 || p.Told != 2050000 {
 		t.Fatal("после перезапуска повторит то же самое", p)
