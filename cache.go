@@ -4,18 +4,21 @@ import (
 	"compress/gzip"
 	"encoding/gob"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
 
 // Барыч помнит между запусками, что уже узнал: историю продаж и спрос. Лоты
-// устаревают за минуты, их всегда спрашиваем заново. Зато сразу понятно, что
-// продаётся часто, и первый круг начинается с самого полезного.
+// устаревают за минуты, их всегда спрашиваем заново. Зато круг не начинается с
+// нуля: проверенное остаётся проверенным, а освежаем сперва самое полезное.
 
 const (
 	cacheVer  = 1
 	neverLife = 30 * 24 * time.Hour // сколько помним, что предмет не продаётся
-	cacheLife = 24 * time.Hour
+	cacheLife = 3 * 24 * time.Hour
+	dealLife  = time.Hour     // сделки старше этого до новой проверки не показываем
+	lotsKept  = 100           // столько самых дешёвых лотов помним у каждого предмета
 	oldSales  = 6 * time.Hour // настолько старой истории хватает для первого взгляда
 )
 
@@ -24,6 +27,13 @@ type cachedSale struct {
 	T int64
 	V uint16 // номер разновидности в Kinds
 	N int32
+}
+
+type cachedLot struct {
+	P, End int64
+	V      uint16
+	N      int32
+	Off    bool
 }
 
 type cachedKind struct {
@@ -43,6 +53,9 @@ type cachedItem struct {
 	Farm             farmPrice
 	Crate            casePrice
 	Need             []demand
+
+	Lots                 []cachedLot
+	Deals, Sharps, Picks []Deal
 }
 
 type cacheFile struct {
@@ -53,19 +66,35 @@ type cacheFile struct {
 	Never  map[string]time.Time // чего на аукционе не бывает и когда это проверяли
 }
 
+// kindOf выдаёт разновидности номер, чтобы не писать её у каждой продажи.
+func (c *cachedItem) kindOf(v Variant, at map[Variant]uint16) (uint16, bool) {
+	if i, ok := at[v]; ok {
+		return i, true
+	}
+	if len(c.Kinds) > 60000 {
+		return 0, false
+	}
+	at[v] = uint16(len(c.Kinds))
+	c.Kinds = append(c.Kinds, cachedKind{v.Q, v.P, v.Bonus.String()})
+	return at[v], true
+}
+
 func packSales(c *cachedItem, sales []Sale, at map[Variant]uint16) []cachedSale {
 	out := make([]cachedSale, 0, len(sales))
 	for _, s := range sales {
-		i, ok := at[s.V]
-		if !ok {
-			if len(c.Kinds) > 60000 {
-				continue
-			}
-			i = uint16(len(c.Kinds))
-			at[s.V] = i
-			c.Kinds = append(c.Kinds, cachedKind{s.V.Q, s.V.P, s.V.Bonus.String()})
+		if i, ok := c.kindOf(s.V, at); ok {
+			out = append(out, cachedSale{s.Price, int64(s.Time), i, s.Amount})
 		}
-		out = append(out, cachedSale{s.Price, int64(s.Time), i, s.Amount})
+	}
+	return out
+}
+
+func packLots(c *cachedItem, lots []Lot, at map[Variant]uint16) []cachedLot {
+	var out []cachedLot
+	for _, l := range lots[:min(len(lots), lotsKept)] {
+		if i, ok := c.kindOf(l.V, at); ok {
+			out = append(out, cachedLot{l.Buyout, int64(l.End), i, l.Amount, l.Blocked})
+		}
 	}
 	return out
 }
@@ -107,7 +136,10 @@ func (a *App) saveCache() {
 			continue
 		}
 		if !s.scanned.IsZero() || !s.histAt.IsZero() {
-			all = append(all, snap{id, *s, len(s.deals)})
+			x := snap{id, *s, len(s.deals)}
+			// Эти списки меняют на месте, поэтому берём себе копии.
+			x.s.deals, x.s.sharps, x.s.picks = slices.Clone(s.deals), slices.Clone(s.sharps), slices.Clone(s.picks)
+			all = append(all, x)
 		}
 	}
 	path := a.cachePath()
@@ -122,6 +154,9 @@ func (a *App) saveCache() {
 			Total: s.total, Found: x.n, Cheapest: s.cheapest, Farm: s.farm, Crate: s.crate, Need: s.need}
 		at := map[Variant]uint16{}
 		c.Sales, c.Deep = packSales(&c, s.sales, at), packSales(&c, s.deep, at)
+		if time.Since(s.scanned) < dealLife {
+			c.Lots, c.Deals, c.Sharps, c.Picks = packLots(&c, s.lots, at), s.deals, s.sharps, s.picks
+		}
 		f.Items[x.id] = c
 	}
 	tmp := path + ".tmp"
@@ -183,10 +218,16 @@ func (a *App) loadCache() {
 		s.sales, s.covered, s.histAt, s.perDay = c.unpack(c.Sales, kinds), c.Covered, c.HistAt, c.PerDay
 		s.deep, s.deepAt, s.deepCov = c.unpack(c.Deep, kinds), c.DeepAt, c.DeepCov
 		s.cheapest, s.farm, s.crate, s.need, s.lucky = c.Cheapest, c.Farm, c.Crate, c.Need, c.Found > 0
-		if c.PerDay == 0 && c.Total == 0 {
-			s.scanned = c.Scanned // его и вчера не продавали, сейчас не до него
-			a.knew++
-			a.knew++
+		if !c.Scanned.IsZero() {
+			s.scanned, s.total = c.Scanned, c.Total
+		}
+		if time.Since(c.Scanned) < dealLife {
+			for _, l := range c.Lots {
+				if int(l.V) < len(kinds) {
+					s.lots = append(s.lots, Lot{Buyout: l.P, End: Stamp(l.End), V: kinds[l.V], Amount: l.N, Blocked: l.Off})
+				}
+			}
+			s.deals, s.sharps, s.picks = c.Deals, c.Sharps, c.Picks
 		}
 		n++
 	}
@@ -196,7 +237,7 @@ func (a *App) loadCache() {
 // keepCache сохраняет узнанное раз в несколько минут: программу могут закрыть
 // без предупреждения.
 func (a *App) keepCache() {
-	for d := time.Minute; ; d = 5 * time.Minute {
+	for d := 20 * time.Second; ; d = 2 * time.Minute {
 		time.Sleep(d)
 		a.saveCache()
 	}

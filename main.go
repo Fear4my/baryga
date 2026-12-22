@@ -24,10 +24,12 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -54,7 +56,7 @@ func logf(f string, args ...any) {
 }
 
 // appVersion при выпуске подставляется из номера версии на GitHub.
-var appVersion = "1.15"
+var appVersion = "1.16"
 
 type instance struct {
 	Host  string `json:"host"`
@@ -185,6 +187,12 @@ func main() {
 	logf("запуск %s на %s", appVersion, host)
 	go app.watchUpdates()
 	go app.keepCache()
+	go func() {
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+		<-sig
+		app.stop("")
+	}()
 
 	over := startOverlay(app, func() { openTab(url) })
 	app.mu.Lock()

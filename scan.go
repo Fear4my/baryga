@@ -37,8 +37,9 @@ type itemState struct {
 	stock    map[kind]int // сколько каких лотов стоит, если артефакт
 	need     []demand     // и какой на него спрос
 	cheapest int64
-	lucky    bool // в прошлый запуск тут были выгодные лоты
-	never    bool // ни лотов, ни продаж: на аукцион его не выставить
+	lucky    bool   // в прошлый запуск тут были выгодные лоты
+	never    bool   // ни лотов, ни продаж: на аукцион его не выставить
+	picks    []Deal // выгодные лоты на артефакты, которые берут
 }
 
 type App struct {
@@ -65,7 +66,6 @@ type App struct {
 	region     string // чей аукцион сейчас смотрим
 	saving     sync.Mutex
 	alive      time.Time // когда последний раз видели хоть чей-то лот
-	knew       int       // сколько предметов можно было не проверять: помним с прошлого раза
 	fresh      int64     // счётчик новых сделок по карману, для звука
 	fats       int64     // счётчик жирных лотов, у них звук свой
 	hookErr    string
@@ -145,7 +145,7 @@ func (a *App) restart() {
 	a.st, a.order = map[string]*itemState{}, nil
 	a.hidden, a.notified, a.alerted = map[string]bool{}, map[string]time.Time{}, map[string]int64{}
 	a.itemTTL, a.notes = map[string]*itemPage{}, nil
-	a.started, a.knew, a.region = time.Now(), 0, a.cfg.Region
+	a.started, a.region = time.Now(), a.cfg.Region
 	if m, ok := a.market.(*demoMarket); ok {
 		for _, f := range a.cfg.Favs {
 			m.ensure(f.ID)
@@ -247,7 +247,7 @@ func (a *App) interval(s *itemState, fav bool, cash int64) time.Duration {
 	switch {
 	case fav:
 		return time.Minute
-	case len(s.deals) > 0:
+	case len(s.deals) > 0 || s.lucky:
 		return 2 * time.Minute
 	case s.perDay > 20:
 		d = 4 * time.Minute
@@ -306,7 +306,7 @@ func (a *App) next(digger bool) (best *itemState, dig bool) {
 		if s.busy || (!favs[id] && !tabs[id] && a.skip(id)) || (part && uneven(id)) {
 			continue
 		}
-		if a.wantsDeep(id) && now.Sub(s.deepAt) > deepTTL {
+		if a.wantsDeep(id) && now.Sub(s.deepAt) > deepTTL && (s.fails == 0 || now.Sub(s.scanned) > 10*time.Minute) {
 			// Сначала то, чего ещё нет совсем, и сначала короткие вкладки.
 			r := 1.0
 			if s.deepAt.IsZero() {
@@ -540,7 +540,7 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int, dig bool) error {
 	}
 	// Первый взгляд дешёвый: лоты и одна страница продаж. А если помним продажи
 	// с прошлого запуска, то и вовсе одни лоты.
-	look := s.scanned.IsZero() && !fav && !farm && !dig
+	look := s.scanned.Before(a.started) && !fav && !farm && !dig
 	glance := look && !histAt.IsZero() && time.Since(histAt) < oldSales
 	deep, deepAt, deepCov := s.deep, s.deepAt, s.deepCov
 	upTo := int64(0)
@@ -566,7 +566,10 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int, dig bool) error {
 	lots, total, err := fetchLots(ctx, m, s.id, lp, upTo)
 	if errors.Is(err, errNoItem) {
 		a.mu.Lock()
-		s.scanned, s.lots, s.deals, s.total = time.Now(), nil, nil, 0
+		s.scanned, s.lots, s.deals, s.total, s.lucky = time.Now(), nil, nil, 0, false
+		if dig {
+			s.deepAt = s.scanned // иначе копатель спрашивал бы его снова и снова
+		}
 		a.mu.Unlock()
 		return nil
 	}
@@ -663,7 +666,7 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int, dig bool) error {
 	}
 	s.lots, s.total, s.sales, s.covered, s.histAt = lots, total, sales, covered, histAt
 	s.deals, s.scanned, s.cheapest = deals, now, cheapest
-	s.never = s.never && total == 0
+	s.never, s.lucky = s.never && total == 0, false
 	s.deep, s.deepAt, s.deepCov = deep, deepAt, deepCov
 	if art && !deepAt.IsZero() {
 		if len(whole) >= total {
@@ -672,6 +675,14 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int, dig bool) error {
 		s.need = demandOf(s.long(), s.stock, deepCov+now.Sub(deepAt).Hours()/24, now)
 	}
 	a.sharpen(s, now)
+	if s.picks = nil; art && !deepAt.IsZero() {
+		s.picks = artPicks(s.id, lots, s.deals, s.sharps, s.long(), s.stock, deepCov+now.Sub(deepAt).Hours()/24, minSales, fee, now)
+		for i := range s.picks {
+			if s.picks[i].Found == 0 {
+				s.picks[i].Found = now.UnixMilli()
+			}
+		}
+	}
 	if farm {
 		s.farm = farmOf(s.id, lots, s.long(), now)
 	}

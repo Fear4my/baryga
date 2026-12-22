@@ -30,6 +30,7 @@ type stateView struct {
 	Total   int            `json:"total"`
 	Scanned int            `json:"scanned"`
 	Never   int            `json:"never"` // этих на аукционе не бывает, их не считаем
+	Stale   int            `json:"stale"` // проверено в прошлый запуск и ещё не освежено
 	LastID  string         `json:"lastId"`
 	LastAt  int64          `json:"lastAt"`
 	Fresh   int64          `json:"fresh"`
@@ -46,6 +47,7 @@ type stateView struct {
 	Stash   []farmPrice    `json:"stash"`
 	Cases   []caseView     `json:"cases"`
 	Arts    []artView      `json:"arts"`
+	ArtLots []Deal         `json:"artLots"` // выгодные лоты на артефакты, которые берут
 	ArtWait int            `json:"artWait"` // сколько артефактов ещё не посчитано
 	NoCase  []string       `json:"noCase"`  // вещи из кейсов, которых нет в базе предметов
 	Wallet  walletView     `json:"wallet"`
@@ -107,7 +109,7 @@ func (a *App) view() stateView {
 	w := a.wallet()
 	v := stateView{App: appVersion, Version: a.version, Demo: a.market.Demo(), NetErr: a.netErr, HookErr: a.hookErr,
 		LastID: a.lastID, LastAt: a.lastAt.UnixMilli(), Fresh: a.fresh, Fats: a.fats, FatP: a.fatProfit(), MinP: a.minProfit(),
-		Spend: a.spendable(), Now: now.UnixMilli(), Update: a.up.view(), Limits: a.lim.view(now), Deals: []Deal{}, Small: []Deal{}, Sharps: []Deal{}, FarmUp: a.farmNews(now), FarmAll: a.farmPrices(farmList), Stash: a.farmPrices(stashList), Cases: a.caseViews(now), Arts: a.artViews(), ArtWait: a.artsLeft(), NoCase: append([]string{}, caseMissing...), Favs: []favView{}, Alerts: append([]alert{}, a.alerts...), Blurry: a.blurryAt, BadLots: a.blurryLots}
+		Spend: a.spendable(), Now: now.UnixMilli(), Update: a.up.view(), Limits: a.lim.view(now), Deals: []Deal{}, Small: []Deal{}, Sharps: []Deal{}, FarmUp: a.farmNews(now), FarmAll: a.farmPrices(farmList), Stash: a.farmPrices(stashList), Cases: a.caseViews(now), Arts: a.artViews(), ArtLots: []Deal{}, ArtWait: a.artsLeft(), NoCase: append([]string{}, caseMissing...), Favs: []favView{}, Alerts: append([]alert{}, a.alerts...), Blurry: a.blurryAt, BadLots: a.blurryLots}
 	switch {
 	case errors.Is(a.fatal, errKey):
 		v.Problem = "key"
@@ -119,7 +121,7 @@ func (a *App) view() stateView {
 		v.Problem = "part"
 	}
 	var all []Deal
-	held := a.held()
+	held, done := a.held(), 0 // done: сколько проверили уже в этот запуск
 	for _, id := range a.order {
 		s := a.st[id]
 		if a.skip(id) && !held[id] && !a.farmed(id) && !inCases(id) && !a.isFav(id) {
@@ -132,6 +134,11 @@ func (a *App) view() stateView {
 		v.Total++
 		if !s.scanned.IsZero() {
 			v.Scanned++
+			if !s.scanned.Before(a.started) {
+				done++
+			} else if now.Sub(s.scanned) > a.interval(s, held[id] || a.isFav(id), v.Spend) {
+				v.Stale++
+			}
 		}
 		for _, d := range s.deals {
 			if a.hidden[d.Key] || d.Ends-now.UnixMilli() < 60000 || !a.chosen(d) {
@@ -148,6 +155,13 @@ func (a *App) view() stateView {
 			d.Fat = a.fat(d)
 			all = append(all, d)
 		}
+		for _, d := range s.picks {
+			if a.hidden[d.Key] || d.Ends-now.UnixMilli() < 60000 || !a.chosen(d) || (d.Percent < a.cfg.MinPercent && !a.passes(d)) {
+				continue
+			}
+			d.Afford = !w.Known || d.Buy+d.Cost <= v.Spend
+			v.ArtLots = append(v.ArtLots, d)
+		}
 		for _, d := range s.sharps {
 			if !a.hidden[d.Key] && d.Ends-now.UnixMilli() > 60000 && a.wantedSharp(d) {
 				d.Afford = !w.Known || d.Buy+d.Cost <= v.Spend
@@ -157,8 +171,8 @@ func (a *App) view() stateView {
 	}
 	sort.SliceStable(v.Small, func(i, j int) bool { return v.Small[i].Profit > v.Small[j].Profit })
 	v.Small = v.Small[:min(len(v.Small), 60)]
-	if done := v.Scanned - a.knew; done >= 15 && v.Scanned < v.Total {
-		v.Left = now.Sub(a.started).Minutes() / float64(done) * float64(v.Total-v.Scanned)
+	if rest := v.Total - v.Scanned + v.Stale; done >= 15 && rest > 0 {
+		v.Left = now.Sub(a.started).Minutes() / float64(done) * float64(rest)
 	}
 	if w.Known {
 		var can []int
@@ -189,6 +203,8 @@ func (a *App) view() stateView {
 		all = all[:400]
 	}
 	v.Deals = append(v.Deals, all...)
+	sort.SliceStable(v.ArtLots, func(i, j int) bool { return score(v.ArtLots[i]) > score(v.ArtLots[j]) })
+	v.ArtLots = v.ArtLots[:min(len(v.ArtLots), 200)]
 	sort.SliceStable(v.Sharps, func(i, j int) bool {
 		if v.Sharps[i].Afford != v.Sharps[j].Afford {
 			return v.Sharps[i].Afford

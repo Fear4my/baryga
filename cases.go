@@ -96,6 +96,7 @@ type caseView struct {
 	In   bool    `json:"in"`   // лежит в кейсе прямо сейчас
 	Gain int64   `json:"gain"` // сколько выйдет, если купить сейчас и продать на верху
 	Day  float64 `json:"perDay"`
+	Read bool    `json:"read"` // историю уже прочитали
 }
 
 // caseOf считает низ и верх. Продаж у редких вещей мало, поэтому складываем их
@@ -161,7 +162,7 @@ func (a *App) caseViews(now time.Time) []caseView {
 		if s == nil {
 			continue
 		}
-		v := caseView{casePrice: s.crate, ID: c.id, Case: c.name, From: c.from.UnixMilli(), Day: s.perDay}
+		v := caseView{casePrice: s.crate, ID: c.id, Case: c.name, From: c.from.UnixMilli(), Day: s.perDay, Read: !s.deepAt.IsZero()}
 		if v.Points == nil {
 			v.Points = []Point{} // ещё не считали
 		}

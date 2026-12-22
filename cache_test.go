@@ -41,6 +41,15 @@ func (b *bigMarket) kind(id string) (r *rand.Rand, perDay, base float64, dead bo
 func (b *bigMarket) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 	p := strings.Split(q.URL.Path, "/")
 	id, what := p[len(p)-2], p[len(p)-1]
+	if inCases(id) && len(id)%2 == 1 {
+		// Некоторых вещей сервер не знает вовсе.
+		b.Lock()
+		b.hits++
+		b.lots[id]++
+		b.Unlock()
+		w.WriteHeader(404)
+		return
+	}
 	off, _ := strconv.Atoi(q.URL.Query().Get("offset"))
 	r, perDay, base, dead := b.kind(id)
 	now := time.Now().UTC()
@@ -145,18 +154,102 @@ func TestRemember(t *testing.T) {
 			return false
 		}
 	}
-	a, _ := runBig(t, dir, report("с нуля"))
+	a, first := runBig(t, dir, report("с нуля"))
+	was := a.view()
+	a.mu.Lock()
+	a.cfg.Paused = true
+	a.mu.Unlock()
+	first.Lock()
+	for id, n := range first.lots {
+		if n > 10 {
+			t.Errorf("%s за первый круг спросили %d раз", id, n)
+		}
+	}
+	first.Unlock()
 	a.saveCache()
-	runBig(t, dir, report("снова"))
-	one, two := at["с нуля"], at["снова"]
-	t.Log(one, two)
+	one := at["с нуля"]
+	t.Log(one)
 	// В хвост круга на медленной машине попадают и проверки пустых предметов.
 	if one[0] > 4000 {
 		t.Errorf("первый круг стоил %d запросов", one[0])
 	}
-	if two[30] == 0 || two[30] > 300 || two[-1] < one[-1] {
-		t.Errorf("после перезапуска сделки нашлись поздно: %v, было %v", two, one)
+
+	// Сразу после перезапуска: всё проверено, сделки на месте, запросов почти нет.
+	c, b := runBig(t, dir, func(*App, *bigMarket) bool { return true })
+	now := c.view()
+	b.Lock()
+	hits := b.hits
+	b.Unlock()
+	if now.Scanned != now.Total || now.Total < was.Total-50 || len(now.Deals)+len(now.Small) < len(was.Deals)+len(was.Small)-3 || hits > 60 {
+		t.Errorf("после перезапуска проверено %d из %d, сделок %d, а было %d; запросов %d", now.Scanned, now.Total, len(now.Deals)+len(now.Small), len(was.Deals)+len(was.Small), hits)
 	}
+	c.mu.Lock()
+	c.cfg.Paused = true
+	c.mu.Unlock()
+
+	// Компьютер выключали на ночь: проверенное помним, но сделки показываем только
+	// после новой проверки, и начинаем как раз с них.
+	age(t, a.cachePath(), 10*time.Hour)
+	marks := map[int]int{}
+	d, _ := runBig(t, dir, func(a *App, b *bigMarket) bool {
+		v := a.view()
+		if v.Scanned != v.Total {
+			t.Fatal("забыл проверенное", v.Scanned, v.Total)
+		}
+		n, _, _ := found(a)
+		b.Lock()
+		defer b.Unlock()
+		if marks[-1] == 0 {
+			marks[-1] = n + 1
+			marks[-2] = v.Stale
+		}
+		for _, k := range []int{10, 50} {
+			if n >= k && marks[k] == 0 {
+				marks[k] = b.hits
+			}
+		}
+		if v.Stale == 0 {
+			marks[0] = b.hits
+		}
+		return v.Stale == 0
+	})
+	t.Log("утром", marks)
+	if marks[-1] > 20 || marks[-2] < 500 || marks[50] == 0 || marks[50] > 400 || marks[0] > 3500 {
+		t.Error("утром", marks)
+	}
+	if n, _, _ := found(d); n < one[-1] {
+		t.Error("сделок стало меньше", n, one[-1])
+	}
+}
+
+// age состаривает файл с памятью, как будто программу закрыли давно.
+func age(t *testing.T, path string, by time.Duration) {
+	t.Helper()
+	r, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	z, _ := gzip.NewReader(r)
+	var f cacheFile
+	if err := gob.NewDecoder(z).Decode(&f); err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	f.Saved = f.Saved.Add(-by)
+	for id, c := range f.Items {
+		c.Scanned = c.Scanned.Add(-by)
+		for _, at := range []*time.Time{&c.HistAt, &c.DeepAt} {
+			if !at.IsZero() {
+				*at = at.Add(-by)
+			}
+		}
+		f.Items[id] = c
+	}
+	w, _ := os.Create(path)
+	y := gzip.NewWriter(w)
+	gob.NewEncoder(y).Encode(f)
+	y.Close()
+	w.Close()
 }
 
 // TestNever: чего на аукционе не бывает, то узнаём один раз и больше не трогаем.
@@ -166,7 +259,7 @@ func TestNever(t *testing.T) {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		for _, id := range a.order {
-			if s := a.st[id]; !a.skip(id) && (s.scanned.IsZero() || s.mute()) {
+			if s := a.st[id]; !a.skip(id) && (s.scanned.IsZero() || (s.mute() && !inCases(id))) {
 				return false
 			}
 		}
@@ -207,23 +300,8 @@ func TestNever(t *testing.T) {
 
 	t.Logf("не продаётся %d, второй круг за %d запросов", dead, d.hits)
 
-	// Через три дня цены уже забыты, а это нет.
-	r, err := os.Open(a.cachePath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	z, _ := gzip.NewReader(r)
-	var f cacheFile
-	if err := gob.NewDecoder(z).Decode(&f); err != nil {
-		t.Fatal(err)
-	}
-	r.Close()
-	f.Saved = time.Now().Add(-72 * time.Hour)
-	w, _ := os.Create(a.cachePath())
-	y := gzip.NewWriter(w)
-	gob.NewEncoder(y).Encode(f)
-	y.Close()
-	w.Close()
+	// Через четыре дня цены уже забыты, а это нет.
+	age(t, a.cachePath(), 96*time.Hour)
 	e := newApp(dir, "http://127.0.0.1:1")
 	e.cfg.ClientID, e.cfg.Secret, e.cfg.Paused = "1", "x", true
 	e.restart()
@@ -350,13 +428,16 @@ func TestCacheFile(t *testing.T) {
 	s := a.st[id]
 	s.sales = []Sale{{Price: 100, Time: stamp(now.Add(-time.Hour)), V: v, Amount: 7}, {Price: 90, Time: stamp(now.Add(-2 * time.Hour)), V: Variant{Q: -1}, Amount: 1}}
 	s.histAt, s.scanned, s.covered, s.perDay, s.total = now, now, 2, 9, 5
+	s.lots = []Lot{{Buyout: 70, End: stamp(now.Add(time.Hour)), V: v, Amount: 3, Blocked: true}}
+	s.deals = []Deal{{Key: "k", ID: id, Buy: 70, Percent: 12}}
 	want := append([]Sale{}, s.sales...)
 	a.mu.Unlock()
 	a.saveCache()
 
 	b := mk("RU")
 	got := b.st[id]
-	if len(got.sales) != 2 || got.sales[0] != want[0] || got.sales[1] != want[1] || got.perDay != 9 || !got.histAt.Equal(now) || !got.scanned.IsZero() {
+	if len(got.sales) != 2 || got.sales[0] != want[0] || got.sales[1] != want[1] || got.perDay != 9 || !got.histAt.Equal(now) || !got.scanned.Equal(now) ||
+		got.total != 5 || len(got.lots) != 1 || got.lots[0].V != v || got.lots[0].Buyout != 70 || !got.lots[0].Blocked || len(got.deals) != 1 || got.deals[0].Key != "k" {
 		t.Fatalf("вспомнил не то: %+v", got)
 	}
 	if c := mk("EU"); !c.st[id].histAt.IsZero() {

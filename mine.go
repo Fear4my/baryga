@@ -443,7 +443,7 @@ func (a *App) dropMine(s *itemState) {
 			return p.same(d.Buy, d.Amount, d.Q, d.P, d.Ends) >= 0
 		})
 	}
-	s.deals, s.sharps = slices.DeleteFunc(s.deals, own), slices.DeleteFunc(s.sharps, own)
+	s.deals, s.sharps, s.picks = slices.DeleteFunc(s.deals, own), slices.DeleteFunc(s.sharps, own), slices.DeleteFunc(s.picks, own)
 }
 
 // stock находит, из какой покупки этот лот. Купил пачку, а выставил по

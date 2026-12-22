@@ -191,7 +191,7 @@ func (a *App) buy(key string) (string, error) {
 	defer a.mu.Unlock()
 	w := a.wallet()
 	for _, s := range a.st {
-		for _, d := range slices.Concat(s.deals, s.sharps) {
+		for _, d := range slices.Concat(s.deals, s.sharps, s.picks) {
 			if d.Key != key {
 				continue
 			}
@@ -222,7 +222,7 @@ func (a *App) buy(key string) (string, error) {
 			}
 			a.hidden[key] = true
 			// Лот куплен, предлагать его для другого дела уже нельзя.
-			for _, o := range slices.Concat(s.deals, s.sharps) {
+			for _, o := range slices.Concat(s.deals, s.sharps, s.picks) {
 				if o.Buy == d.Buy && o.Ends == d.Ends && o.Q == d.Q && o.P == d.P {
 					a.hidden[o.Key] = true
 				}

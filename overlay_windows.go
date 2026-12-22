@@ -92,6 +92,7 @@ type (
 const (
 	wmDestroy       = 0x0002
 	wmClose         = 0x0010
+	wmEndSession    = 0x0016
 	wmMouseActivate = 0x0021
 	wmDisplayChange = 0x007E
 	wmTimer         = 0x0113
@@ -1121,6 +1122,11 @@ func (o *overlayWin) proc(hwnd, msg, wp, lp uintptr) uintptr {
 		if o.shown {
 			o.hide()
 			o.show()
+		}
+		return 0
+	case wmEndSession:
+		if wp != 0 {
+			o.app.saveCache() // компьютер выключают, другого случая не будет
 		}
 		return 0
 	case wmClose:

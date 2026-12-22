@@ -107,6 +107,62 @@ func demandOf(sales []Sale, stock map[kind]int, days float64, now time.Time) []d
 	return out
 }
 
+// wantedKinds это спрос на каждый вид артефакта отдельно: и качество, и заточка.
+func wantedKinds(sales []Sale, stock map[kind]int, days float64, now time.Time) map[kind]demand {
+	days = math.Min(math.Max(days, .25), deepDays)
+	by := map[kind][]Sale{}
+	for _, s := range sales {
+		if s.Time.Age(now).Hours() <= days*24 {
+			k := kind{s.V.Q, s.V.P}
+			by[k] = append(by[k], s)
+		}
+	}
+	out := map[kind]demand{}
+	for k, l := range by {
+		day := float64(len(dropJunk(l))) / days
+		wait := 0.0
+		if day > 0 {
+			wait = float64(stock[k]) / day
+		}
+		if g := gradeOf(day, wait); g == "hot" || g == "ok" {
+			out[k] = demand{Day: day, Grade: g}
+		}
+	}
+	return out
+}
+
+// artPicks собирает выгодные лоты на артефакты, которые людям правда нужны.
+// quick это обычные сделки, sharps под заточку. Дорогие артефакты продаются
+// редко, за пару дней продаж не набирается, поэтому их ищем ещё и по длинной
+// истории.
+func artPicks(id string, lots []Lot, quick, sharps []Deal, sales []Sale, stock map[kind]int, days float64, minSales int, fee float64, now time.Time) []Deal {
+	need := wantedKinds(sales, stock, days, now)
+	if len(need) == 0 {
+		return nil
+	}
+	var out []Deal
+	had := map[string]bool{}
+	add := func(l []Deal) {
+		for _, d := range l {
+			k := kind{int16(d.Q), int16(d.P)}
+			if d.To > 0 {
+				k.P = int16(d.To)
+			}
+			n, ok := need[k]
+			if !ok || had[d.Key] {
+				continue
+			}
+			had[d.Key] = true
+			d.Need, d.NeedDay = n.Grade, n.Day
+			out = append(out, d)
+		}
+	}
+	add(quick)
+	add(findDeals(id, lots, sales, quoteOpts{Now: now, Days: deepDays, Covered: days, MinSales: minSales}, fee))
+	add(sharps)
+	return out
+}
+
 func (a *App) artViews() []artView {
 	out := []artView{}
 	for _, id := range a.order {
@@ -121,7 +177,7 @@ func (a *App) artViews() []artView {
 // artsLeft это сколько артефактов ещё не посчитано.
 func (a *App) artsLeft() (n int) {
 	for _, id := range a.order {
-		if catOf(id) == "art" && len(a.st[id].need) == 0 && !a.skip(id) {
+		if catOf(id) == "art" && a.st[id].deepAt.IsZero() && !a.skip(id) {
 			n++
 		}
 	}
