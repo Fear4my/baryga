@@ -20,8 +20,8 @@ import (
 	"time"
 )
 
-// Обновления лежат на GitHub, на странице Releases. Программа раз в несколько
-// часов смотрит, нет ли там версии новее, и по кнопке ставит её сама.
+// Обновления лежат на GitHub, на странице Releases. Программа раз в час
+// смотрит, нет ли там версии новее, и по кнопке ставит её сама.
 
 // updateRepo это «имя/проект» на GitHub. При выпуске подставляется само, а руками так:
 // go build -ldflags "-X main.updateRepo=имя/baryga"
@@ -211,6 +211,54 @@ func fromAPI(ctx context.Context) (*release, error) {
 		}
 	}
 	return out, nil
+}
+
+// updateNews это сообщение поверх игры о новой версии.
+func updateNews(v updateView) alert {
+	line, _, _ := strings.Cut(v.Notes, "\n")
+	if line == "" {
+		line = "Поставлю сам и перезапущусь"
+	}
+	return alert{Update: v.Found, Head: "Вышла версия " + v.Found, Text: line, Short: line}
+}
+
+// watchUpdates ждёт новую версию и один раз сообщает о ней поверх игры.
+// На странице полоса с кнопкой висит, пока не обновишься или не нажмёшь «Потом».
+func (a *App) watchUpdates() {
+	if updateRepo == "" {
+		return
+	}
+	for told := ""; ; time.Sleep(time.Hour) {
+		if a.up.check(context.Background()) != nil {
+			continue
+		}
+		a.mu.Lock()
+		if v := a.up.view(); v.Found != "" && v.Found != told {
+			told = v.Found
+			a.show(updateNews(v))
+		}
+		a.bump()
+		a.mu.Unlock()
+	}
+}
+
+// update ставит найденную версию и перезапускает программу. Работает в фоне,
+// чтобы страница могла показывать проценты.
+func (a *App) update() {
+	if v := a.up.view(); v.Busy || v.Found == "" {
+		return
+	}
+	go func() {
+		exe, err := a.up.install(context.Background())
+		if err == nil {
+			a.stop(exe)
+			return
+		}
+		a.mu.Lock()
+		a.show(alert{Head: "Не обновился", Text: err.Error(), Short: err.Error()})
+		a.bump()
+		a.mu.Unlock()
+	}()
 }
 
 type counter struct{ u *updater }

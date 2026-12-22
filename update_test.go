@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"image"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -62,5 +63,38 @@ func TestUpdateCheck(t *testing.T) {
 		if name == "файл" && u.found.url != srv.URL+"/"+updateRepo+"/releases/download/v99.1/"+assetName() {
 			t.Error(u.found.url)
 		}
+	}
+}
+
+// TestUpdateNews: сообщение поверх игры, справа кнопка «Обновить сейчас».
+func TestUpdateNews(t *testing.T) {
+	al := updateNews(updateView{Found: "1.17", Notes: "Кнопка «Купил» больше не теряет купленное, и ещё очень много всего нового\n- второе"})
+	if al.Head != "Вышла версия 1.17" || strings.Contains(al.Short, "второе") || updateNews(updateView{Found: "2.0"}).Short == "" {
+		t.Fatalf("%+v", al)
+	}
+	button := func(al alert, scale float64) (r image.Rectangle) {
+		img, hits := drawAlert(al, "green", scale)
+		for _, h := range hits {
+			if !h.r.In(img.Rect) {
+				t.Error("кнопка за краем", h)
+			}
+			if h.action == "pop-update" {
+				r = h.r
+			}
+		}
+		return
+	}
+	for _, scale := range []float64{1, 1.5, 2} {
+		if r := button(al, scale); r.Empty() || r.Min.X < int(overW*scale)/2 {
+			t.Error("кнопка должна быть справа", scale, r)
+		}
+	}
+	if r := button(alert{Head: "Обновился до 1.17", Short: "Всё готово"}, 1); !r.Empty() {
+		t.Error("обновлять уже нечего, а кнопка есть")
+	}
+	// Пока новой версии нет, кнопка ничего не делает и не ругается.
+	a := newApp(t.TempDir(), "")
+	if a.update(); len(a.alerts) != 0 || a.up.view().Busy {
+		t.Error(a.alerts)
 	}
 }

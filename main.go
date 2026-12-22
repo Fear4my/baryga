@@ -13,7 +13,6 @@
 package main
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -56,7 +55,7 @@ func logf(f string, args ...any) {
 }
 
 // appVersion при выпуске подставляется из номера версии на GitHub.
-var appVersion = "1.16"
+var appVersion = "1.17"
 
 type instance struct {
 	Host  string `json:"host"`
@@ -197,6 +196,9 @@ func main() {
 	over := startOverlay(app, func() { openTab(url) })
 	app.mu.Lock()
 	app.over = over
+	if *updated {
+		app.show(alert{Head: "Обновился до " + appVersion, Short: "Всё готово, продолжаю искать"})
+	}
 	app.mu.Unlock()
 
 	var closed <-chan struct{}
@@ -230,20 +232,6 @@ func main() {
 		if err := exec.Command(next, args...).Start(); err != nil {
 			fatalBox("Обновление стоит, но не запустилось само. Открой Baryga.exe ещё раз.")
 		}
-	}
-}
-
-func (a *App) watchUpdates() {
-	if updateRepo == "" {
-		return
-	}
-	for {
-		if err := a.up.check(context.Background()); err == nil {
-			a.mu.Lock()
-			a.bump()
-			a.mu.Unlock()
-		}
-		time.Sleep(6 * time.Hour)
 	}
 }
 

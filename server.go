@@ -1,11 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/draw"
+	"image/png"
+	"io"
 	"io/fs"
 	"net/http"
 	"path"
@@ -58,6 +63,7 @@ type stateView struct {
 	Config  map[string]any `json:"config"`
 	Now     int64          `json:"now"`
 	Update  updateView     `json:"update"`
+	Worth   *worthView     `json:"worth"` // что обвели на экране, null если ещё ничего
 	Limits  limitView      `json:"limits"`
 }
 
@@ -109,7 +115,7 @@ func (a *App) view() stateView {
 	w := a.wallet()
 	v := stateView{App: appVersion, Version: a.version, Demo: a.market.Demo(), NetErr: a.netErr, HookErr: a.hookErr,
 		LastID: a.lastID, LastAt: a.lastAt.UnixMilli(), Fresh: a.fresh, Fats: a.fats, FatP: a.fatProfit(), MinP: a.minProfit(),
-		Spend: a.spendable(), Now: now.UnixMilli(), Update: a.up.view(), Limits: a.lim.view(now), Deals: []Deal{}, Small: []Deal{}, Sharps: []Deal{}, FarmUp: a.farmNews(now), FarmAll: a.farmPrices(farmList), Stash: a.farmPrices(stashList), Cases: a.caseViews(now), Arts: a.artViews(), ArtLots: []Deal{}, ArtWait: a.artsLeft(), NoCase: append([]string{}, caseMissing...), Favs: []favView{}, Alerts: append([]alert{}, a.alerts...), Blurry: a.blurryAt, BadLots: a.blurryLots}
+		Spend: a.spendable(), Now: now.UnixMilli(), Update: a.up.view(), Worth: a.worthNow(), Limits: a.lim.view(now), Deals: []Deal{}, Small: []Deal{}, Sharps: []Deal{}, FarmUp: a.farmNews(now), FarmAll: a.farmPrices(farmList), Stash: a.farmPrices(stashList), Cases: a.caseViews(now), Arts: a.artViews(), ArtLots: []Deal{}, ArtWait: a.artsLeft(), NoCase: append([]string{}, caseMissing...), Favs: []favView{}, Alerts: append([]alert{}, a.alerts...), Blurry: a.blurryAt, BadLots: a.blurryLots}
 	switch {
 	case errors.Is(a.fatal, errKey):
 		v.Problem = "key"
@@ -249,7 +255,7 @@ func (a *App) view() stateView {
 		"hasWebhook": c.Webhook != "", "discordOn": c.DiscordOn, "minPercent": c.MinPercent, "minProfit": c.MinProfit,
 		"auto": c.Auto, "either": c.Either, "fee": c.Fee, "reserve": c.Reserve, "days": c.Days, "minSales": c.MinSales,
 		"off": append([]string{}, c.Off...), "gearRanks": append([]string{}, c.GearRanks...), "artRanks": append([]string{}, c.ArtRanks...), "banned": append([]string{}, c.Banned...), "paint": c.Paint, "sound": c.Sound, "fatOn": c.FatOn, "fatPercent": c.FatPercent, "fatProfit": c.FatProfit, "fatSound": c.FatSound, "paused": c.Paused, "background": c.Background, "copy": c.Copy,
-		"hasOverlay": a.over != nil, "sharpOn": c.SharpOn, "sharpTo": c.SharpTo, "sharpCost": c.SharpCost, "farmOn": c.FarmOn, "farm": append([]string{}, c.Farm...), "farmList": farmList, "stashOn": c.StashOn, "stashList": stashList, "farmPercent": c.FarmPercent, "overlay": c.Overlay, "overlayKey": c.OverlayKey, "overlayZoom": c.OverlayZoom, "overlayKeys": overlayKeys, "readMoney": c.ReadMoney, "overlayErr": ""}
+		"hasOverlay": a.over != nil, "sharpOn": c.SharpOn, "sharpTo": c.SharpTo, "sharpCost": c.SharpCost, "farmOn": c.FarmOn, "farm": append([]string{}, c.Farm...), "farmList": farmList, "stashOn": c.StashOn, "stashList": stashList, "farmPercent": c.FarmPercent, "overlay": c.Overlay, "overlayKey": c.OverlayKey, "overlayZoom": c.OverlayZoom, "overlayKeys": overlayKeys, "pickKey": pickKey(c.OverlayKey), "readMoney": c.ReadMoney, "overlayErr": ""}
 	if a.over != nil {
 		v.Config["overlayErr"] = a.over.problem()
 	}
@@ -493,6 +499,28 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// readPicture открывает картинку, которую вставили на страницу.
+func readPicture(r io.Reader) (*image.RGBA, error) {
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return nil, errors.New("Картинка слишком большая, вырежи только вещи")
+	}
+	c, err := png.DecodeConfig(bytes.NewReader(b))
+	if err != nil {
+		return nil, errors.New("Не смог открыть картинку")
+	}
+	if c.Width > 8000 || c.Height > 5000 {
+		return nil, errors.New("Картинка слишком большая, вырежи только вещи")
+	}
+	src, err := png.Decode(bytes.NewReader(b))
+	if err != nil {
+		return nil, errors.New("Не смог открыть картинку")
+	}
+	out := image.NewRGBA(image.Rect(0, 0, c.Width, c.Height))
+	draw.Draw(out, out.Rect, src, src.Bounds().Min, draw.Src)
+	return out, nil
+}
+
 func (s *server) api(w http.ResponseWriter, r *http.Request) {
 	a := s.app
 	name := strings.TrimPrefix(r.URL.Path, "/api/")
@@ -530,6 +558,21 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		default:
 			http.NotFound(w, r)
 		}
+		return
+	}
+	if r.Method == "POST" && name == "worth" && r.Header.Get("Content-Type") == "image/png" {
+		pic, err := readPicture(http.MaxBytesReader(w, r.Body, 40<<20))
+		if err != nil {
+			fail(w, err.Error())
+			return
+		}
+		look := a.lookWorth()
+		go func() {
+			ctx, stop := context.WithTimeout(context.Background(), 3*time.Minute)
+			defer stop()
+			a.readAndPrice(ctx, look, pic, pic.Rect, 0)
+		}()
+		reply(w, map[string]string{"ok": ""})
 		return
 	}
 	if r.Method != "POST" || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
@@ -581,17 +624,7 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case "update":
-		// Качаем в фоне, чтобы вкладка могла показывать проценты.
-		go func() {
-			exe, err := a.up.install(context.Background())
-			if err != nil {
-				a.mu.Lock()
-				a.bump()
-				a.mu.Unlock()
-				return
-			}
-			a.stop(exe)
-		}()
+		a.update()
 	case "quit":
 		defer a.stop("")
 	case "own":

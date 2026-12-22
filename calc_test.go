@@ -447,16 +447,25 @@ func TestOverlayDrawsEveryState(t *testing.T) {
 		lots = append(lots, holding{Purchase: Purchase{ID: "y7po", Q: -1, Amount: 50, List: 999999999, NoCost: true}, NowNet: 1 << 30})
 		farm = append(farm, farmPrice{ID: "y7po", Now: 1234567890, Usual: 1000000000, Percent: float64(i)})
 	}
+	worth := &worthView{}
+	for i := 0; i < 24; i++ {
+		worth.Items = append(worth.Items, worthItem{ID: "gn975", Also: []string{"gn976"}, Q: -1, Rank: "master", Amount: 1 << 20, Done: true, Unit: 1 << 40, Total: 1 << 50, Net: 1 << 50, Verdict: "wait", Brief: "подожди, дешевле обычного на 25%"},
+			worthItem{Rank: "legend", Done: true, Verdict: "unknown", Brief: "не узнал, в базе такой нет"}, worthItem{ID: "9nd0", Q: 5})
+	}
 	for name, m := range map[string]*overlayModel{
-		"много лотов": {st: stateView{Wallet: walletView{Hold: lots}}, tab: tabSell, key: "F8"},
-		"много фарма": {st: stateView{FarmAll: farm, Stash: farm}, tab: tabFarm, key: "Alt+B", skip: 5},
-		"фарма нет":   {tab: tabFarm, key: "Alt+B"},
-		"пусто":       {st: stateView{}, key: "F8"},
-		"нищий":       {st: stateView{Deals: []Deal{{ID: "нет такого", Buy: 5}}, Wallet: walletView{Known: true}}, key: "F8"},
-		"заточка":     {st: stateView{Sharps: []Deal{{Key: "z", ID: "9nd0", Q: 2, Buy: 5, To: 15, Afford: true}}, FarmUp: []farmTip{{Stash: true}}}, key: "Alt+B", tab: tabSharp},
-		"фарм":        {st: stateView{FarmUp: []farmTip{{farmPrice: farmPrice{ID: "gn975", Now: 1234567890, Percent: 120}}}}, key: "Alt+B"},
-		"лоты":        {st: stateView{Deals: many}, key: "Alt+B", sel: "15", copied: true},
-		"продажа":     {st: stateView{Wallet: walletView{Hold: []holding{{Purchase: Purchase{ID: "9nd0", Q: 9, P: 5, Amount: 0, Buy: 100}, NowNet: 5}}}}, tab: tabSell, key: "Alt+B"},
+		"оценка":         {st: stateView{Worth: worth, Wallet: walletView{Hold: lots}}, tab: tabWorth, key: "Alt+B", pick: "Ctrl+Alt+B", skip: 3},
+		"оценка пустая":  {tab: tabWorth, key: "Alt+B"},
+		"оценка смотрит": {st: stateView{Worth: &worthView{Look: true}}, tab: tabWorth, key: "Alt+B", pick: "Ctrl+Alt+B"},
+		"оценка ошибка":  {st: stateView{Worth: &worthView{Err: errNoGrid.Error()}}, tab: tabWorth, key: "Alt+B"},
+		"много лотов":    {st: stateView{Wallet: walletView{Hold: lots}}, tab: tabSell, key: "F8"},
+		"много фарма":    {st: stateView{FarmAll: farm, Stash: farm}, tab: tabFarm, key: "Alt+B", skip: 5},
+		"фарма нет":      {tab: tabFarm, key: "Alt+B"},
+		"пусто":          {st: stateView{}, key: "F8"},
+		"нищий":          {st: stateView{Deals: []Deal{{ID: "нет такого", Buy: 5}}, Wallet: walletView{Known: true}}, key: "F8"},
+		"заточка":        {st: stateView{Sharps: []Deal{{Key: "z", ID: "9nd0", Q: 2, Buy: 5, To: 15, Afford: true}}, FarmUp: []farmTip{{Stash: true}}}, key: "Alt+B", tab: tabSharp},
+		"фарм":           {st: stateView{FarmUp: []farmTip{{farmPrice: farmPrice{ID: "gn975", Now: 1234567890, Percent: 120}}}}, key: "Alt+B"},
+		"лоты":           {st: stateView{Deals: many}, key: "Alt+B", sel: "15", copied: true},
+		"продажа":        {st: stateView{Wallet: walletView{Hold: []holding{{Purchase: Purchase{ID: "9nd0", Q: 9, P: 5, Amount: 0, Buy: 100}, NowNet: 5}}}}, tab: tabSell, key: "Alt+B"},
 	} {
 		for _, s := range []float64{1, 1.25, 2} {
 			img, hits := drawOverlay(m, s)

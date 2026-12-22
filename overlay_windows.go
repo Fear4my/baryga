@@ -6,7 +6,6 @@ import (
 	"image"
 	"image/png"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +27,10 @@ var (
 	dwmapi   = syscall.NewLazyDLL("dwmapi.dll")
 )
 
+// call зовёт функцию Windows. Строчка с go: ниже важна: без неё Go может передвинуть
+// в памяти то, куда Windows как раз пишет ответ.
+//
+//go:uintptrescapes
 func call(d *syscall.LazyDLL, name string, a ...uintptr) uintptr {
 	p := d.NewProc(name)
 	if p.Find() != nil {
@@ -110,8 +113,11 @@ const (
 	hkToggle = 1
 	hkUp     = 2
 	hkDown   = 3
+	hkPick   = 4
+	hkEsc    = 5
 
 	modAlt      = 1
+	modCtrl     = 2
 	modNoRepeat = 0x4000
 )
 
@@ -162,6 +168,8 @@ type overlayWin struct {
 	turn     bool  // в прошлый раз смотрели на лоты, а не на деньги
 	bill     int64 // прошлое чтение счёта в планшете
 	last     int64 // прошлое чтение: верим, когда два раза подряд одно и то же
+
+	pick *picker // человек обводит вещи; nil, если нет
 }
 
 type moneyRead struct {
@@ -242,6 +250,9 @@ func (o *overlayWin) loop(ready chan bool) {
 		icon: call(user32, "LoadIconW", inst, 1), cursor: call(user32, "LoadCursorW", 0, 32512)}
 	wc.size = uint32(unsafe.Sizeof(wc))
 	call(user32, "RegisterClassExW", uintptr(unsafe.Pointer(&wc)))
+	pc := wndClass{proc: syscall.NewCallback(o.pickProc), inst: inst, name: utf16(pickClass), cursor: call(user32, "LoadCursorW", 0, 32515)}
+	pc.size = uint32(unsafe.Sizeof(pc))
+	call(user32, "RegisterClassExW", uintptr(unsafe.Pointer(&pc)))
 	// Поверх всех, без кнопки на панели задач и без перехвата фокуса у игры.
 	const exStyle = 0x8 | 0x80 | 0x80000 | 0x08000000
 	h := call(user32, "CreateWindowExW", exStyle, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(utf16("Барыч"))),
@@ -268,10 +279,13 @@ func (o *overlayWin) loop(ready chan bool) {
 	}
 }
 
-// parseKey понимает записи вроде «Alt+B» и «F8».
+// parseKey понимает записи вроде «Alt+B», «Ctrl+Alt+B» и «F8».
 func parseKey(s string) (mod, vk uintptr) {
+	if rest, ok := strings.CutPrefix(s, "Ctrl+"); ok {
+		mod, s = modCtrl, rest
+	}
 	if rest, ok := strings.CutPrefix(s, "Alt+"); ok {
-		mod, s = modAlt, rest
+		mod, s = mod|modAlt, rest
 	}
 	switch {
 	case len(s) == 1:
@@ -294,15 +308,23 @@ func (o *overlayWin) setup() {
 	on, key, told := o.app.cfg.Overlay, o.app.cfg.OverlayKey, o.app.cfg.TrayTold
 	o.app.mu.Unlock()
 	call(user32, "UnregisterHotKey", o.hwnd, hkToggle)
+	call(user32, "UnregisterHotKey", o.hwnd, hkPick)
 	err := ""
+	o.m.pick = ""
 	if on {
 		mod, vk := parseKey(key)
 		if call(user32, "RegisterHotKey", o.hwnd, hkToggle, mod|modNoRepeat, vk) == 0 {
 			err = "Клавишу " + key + " уже заняла другая программа, выбери другую"
 			logf("%s", err)
 		}
+		if mod, vk = parseKey(pickKey(key)); call(user32, "RegisterHotKey", o.hwnd, hkPick, mod|modNoRepeat, vk) != 0 {
+			o.m.pick = pickKey(key)
+		} else {
+			logf("сочетание %s занято, обводить вещи можно кнопкой в окошке", pickKey(key))
+		}
 	} else {
 		o.hide()
+		o.endPick()
 	}
 	o.m.key = key
 	if on != o.on {
@@ -382,7 +404,11 @@ func (o *overlayWin) pop(al alert) {
 	paint := o.app.cfg.Paint
 	o.app.mu.Unlock()
 	img, hits := drawAlert(al, paint, o.scale)
-	o.hits, o.popped, o.popUntil = hits, al, time.Now().Add(12*time.Second)
+	stay := 12 * time.Second
+	if al.Update != "" {
+		stay = 30 * time.Second // тут есть что решать
+	}
+	o.hits, o.popped, o.popUntil = hits, al, time.Now().Add(stay)
 	o.w, o.h = img.Rect.Dx(), img.Rect.Dy()
 	o.keepOnScreen()
 	o.push(img)
@@ -426,7 +452,11 @@ func (o *overlayWin) news() {
 	al := o.queue[0]
 	o.queue = o.queue[1:]
 	if o.shown {
-		o.say(al.Head + ": " + nameOf(al.ID))
+		if al.ID == "" {
+			o.say(al.Head + ". " + al.Short)
+		} else {
+			o.say(al.Head + ": " + nameOf(al.ID))
+		}
 		o.paint(true)
 	} else {
 		o.pop(al)
@@ -472,7 +502,15 @@ func (o *overlayWin) show() {
 	}
 	o.place()
 	o.scanMoney() // пока окошко ещё не закрыло собой инвентарь
-	o.shown, o.m.top, o.m.copied, o.m.note, o.m.sel = true, 0, false, "", ""
+	o.appear()
+}
+
+// appear рисует окошко на экране, больше ничего.
+func (o *overlayWin) appear() {
+	o.shown, o.m.top, o.m.copied, o.m.note = true, 0, false, ""
+	if o.m.sel != o.m.pin.Key || time.Since(o.m.pinAt) > 10*time.Minute {
+		o.m.sel = "" // а свежий выбор оставляем: человек сходил купить и вернулся
+	}
 	o.paint(true)
 	call(user32, "ShowWindow", o.hwnd, 8)
 	o.raise()
@@ -581,7 +619,17 @@ func (o *overlayWin) act(h hit) {
 	case "pop-hide":
 		o.unpop()
 		return
+	case "pop-update":
+		o.unpop()
+		o.app.update()
+		o.queue = append(o.queue, alert{Head: "Обновляюсь", Short: "Скачаю новую версию и перезапущусь сам"})
+		return
 	case "pop-open":
+		if o.popped.Update != "" {
+			o.unpop()
+			o.page() // что нового, целиком написано на странице
+			return
+		}
 		o.m.tab = tabBuy
 		if o.popped.N > 0 {
 			o.m.tab = tabSell
@@ -604,6 +652,11 @@ func (o *overlayWin) act(h hit) {
 		o.app.hideFarm(true)
 	case "tab-sell":
 		o.m.tab, o.m.skip = tabSell, 0
+	case "tab-worth":
+		o.m.tab, o.m.skip = tabWorth, 0
+	case "pick-area":
+		o.pickArea()
+		return
 	case "page":
 		o.page()
 	case "smaller", "bigger":
@@ -632,10 +685,11 @@ func (o *overlayWin) act(h hit) {
 		o.app.mu.Unlock()
 		o.say("Размер окошка " + itoa(int64(zoom)) + "%")
 	case "pick":
-		o.m.sel = h.arg
-		for _, d := range slices.Concat(o.m.st.Deals, o.m.st.Small, o.m.st.Sharps) {
+		for _, d := range o.m.buyable() {
 			if d.Key == h.arg {
+				o.m.choose(d)
 				o.m.copied = o.copyName(d.ID)
+				break
 			}
 		}
 	case "copy":
@@ -646,11 +700,11 @@ func (o *overlayWin) act(h hit) {
 		if _, err := o.app.buy(h.arg); err != nil {
 			o.say(err.Error())
 		} else {
-			o.say("Записал. Когда продашь, отметь на странице")
+			o.say("Записал в покупки. Продашь, отметь на странице")
 			o.m.sel, o.m.copied = "", false
 		}
 	case "ban":
-		for _, d := range slices.Concat(o.m.st.Deals, o.m.st.Small, o.m.st.Sharps) {
+		for _, d := range o.m.buyable() {
 			if d.Key == h.arg && o.app.ban(d.ID, true) == nil {
 				o.say("Больше не показываю: " + nameOf(d.ID))
 				break
@@ -996,6 +1050,12 @@ func playWAV(b []byte) {
 
 func (o *overlayWin) tick() {
 	o.alive.Store(time.Now().UnixMilli())
+	if o.pick != nil {
+		if time.Now().After(o.pick.until) {
+			o.cancelPick()
+		}
+		return // пока обводят, экран не трогаем
+	}
 	o.takeMoney()
 	o.peek()
 	select {
@@ -1056,6 +1116,10 @@ func (o *overlayWin) proc(hwnd, msg, wp, lp uintptr) uintptr {
 			o.step(-1)
 		case hkDown:
 			o.step(1)
+		case hkPick:
+			o.pickArea()
+		case hkEsc:
+			o.cancelPick()
 		}
 		return 0
 	case wmTimer:
@@ -1131,10 +1195,12 @@ func (o *overlayWin) proc(hwnd, msg, wp, lp uintptr) uintptr {
 		return 0
 	case wmClose:
 		o.hide()
+		o.endPick()
 		if o.on {
 			o.tray(2, "")
 		}
 		call(user32, "UnregisterHotKey", hwnd, hkToggle)
+		call(user32, "UnregisterHotKey", hwnd, hkPick)
 		call(user32, "DestroyWindow", hwnd)
 		return 0
 	case wmDestroy:

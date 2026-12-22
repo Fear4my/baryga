@@ -57,6 +57,13 @@ nav b{margin-left:7px;font-weight:700;font-variant-numeric:tabular-nums}
 .cash input::placeholder{color:var(--inkdim);opacity:.75}
 .cash button{background:var(--ink);color:var(--lime);font-weight:600;padding:7px 12px;border-radius:4px}
 
+/* Новая версия: жёлтая полоса, кнопка всегда справа. */
+#update{flex:none;position:relative;background:var(--cash);color:var(--cashink);padding:9px 24px;display:flex;gap:18px;align-items:center}
+#update[hidden]{display:none}
+#update p{flex:1;min-width:0;overflow-wrap:anywhere}
+#update .btn{background:var(--cashink);color:var(--cash);padding:8px 16px}
+#update i{position:absolute;left:0;bottom:0;height:4px;background:var(--cashink);transition:width .3s}
+#update :focus-visible{outline-color:var(--cashink)}
 #banner{flex:none;background:var(--deep);padding:10px 24px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
 #banner[hidden]{display:none}
 #banner .sp{flex:1}
@@ -149,6 +156,7 @@ select.in{padding-right:6px}
 .why{margin:14px 0 0;padding:0;list-style:none;font-size:15px;line-height:1.38}
 .why li+li{margin-top:7px}
 .why .warn{font-weight:600;color:var(--badink)}
+.check .gone{margin-top:14px;font-size:15px;font-weight:600;line-height:1.38;color:var(--badink)}
 .check .go{display:flex;gap:9px;margin-top:17px}
 .check .btn{background:var(--ink);color:var(--paper);flex:1;padding:11px 10px}
 .check .btn.sec{background:none;color:var(--ink);box-shadow:inset 0 0 0 2px var(--ink)}
@@ -193,6 +201,10 @@ td select.in{width:auto;text-align:left}
 .arts td:nth-child(2){text-align:left;white-space:nowrap}
 .load{height:4px;width:96px;margin:4px 0 0 auto;border-radius:2px;background:var(--deep)}
 .load i{display:block;height:4px;border-radius:2px;background:var(--cash)}
+.how{margin:0 0 20px;padding-left:22px;max-width:74ch}.how li{margin-bottom:6px}
+.how strong{white-space:nowrap}.how label{cursor:pointer}
+.how input{position:absolute;width:1px;height:1px;opacity:0}.how label:focus-within{outline:2px solid var(--cash);outline-offset:3px}
+.worth td:nth-child(2),.worth th:nth-child(2){text-align:left}.worth td:nth-child(2){max-width:300px}
 .cases td{vertical-align:middle}
 .cases td:nth-child(2){text-align:left;white-space:nowrap}
 .range{position:relative;height:6px;width:150px;margin:9px 0 3px auto;border-radius:3px;background:linear-gradient(90deg,var(--pick),var(--dim))}
@@ -262,10 +274,18 @@ section>h2{margin-bottom:8px}
 #toast.on{opacity:1;transform:translate(-50%,0);pointer-events:auto}
 #toast.bad{background:#ffe1d8;color:#6e1c0b}
 
-@media(max-width:1120px){
+/* вкладок восемь, поэтому на экране поуже они сначала сжимаются, а потом уходят на вторую строку */
+@media(max-width:1250px){
   .top{gap:14px;padding-left:16px;padding-right:16px}
   .brand span{display:none}
   nav button{padding:8px 10px}
+}
+@media(max-width:1170px){
+  .top{flex-wrap:wrap;gap:6px 10px;padding:8px 16px 16px}
+  nav{order:3;flex:1 0 100%;overflow-x:auto}
+  .cash{margin-left:auto}
+}
+@media(max-width:1120px){
   .side{width:350px;padding-right:16px}
   .row,.cols{grid-template-columns:58px minmax(130px,1fr) 92px 108px 66px}
   .row>:nth-child(4),.cols>:nth-child(4){display:none}
@@ -277,9 +297,6 @@ section>h2{margin-bottom:8px}
   .close{display:inline}
   .set{grid-template-columns:1fr}
   .two{grid-template-columns:1fr}
-  .top{flex-wrap:wrap;gap:6px 10px;padding:8px 16px 16px}
-  nav{order:3;flex:1 0 100%;overflow-x:auto}
-  .cash{margin-left:auto}
 }
 @media(max-width:680px){
   .top{padding:8px 12px 16px}

@@ -146,6 +146,18 @@ func (c *canvas) fit(s, name string, size, max float64) string {
 	return s
 }
 
+// wrap делит строку на несколько так, чтобы каждая помещалась.
+func (c *canvas) wrap(s, name string, size, max float64) (out []string) {
+	line := ""
+	for _, w := range strings.Fields(s) {
+		if line != "" && c.width(line+" "+w, name, size) > max {
+			out, line = append(out, line), ""
+		}
+		line = strings.TrimSpace(line + " " + w)
+	}
+	return append(out, line)
+}
+
 var iconCache = map[string]*image.RGBA{}
 
 func (c *canvas) icon(x, y, size float64, id string) {

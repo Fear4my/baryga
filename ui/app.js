@@ -4,7 +4,7 @@
 const $ = s => document.querySelector(s);
 const main = $('#main');
 let S = null, items = [], byId = {};
-let view = 'deals', sel = null, chosen = false, itemView = null, lastFresh = null, showFar = false, showSmall = false, mode = 'flip';
+let view = 'deals', sel = null, chosen = false, kept = null, itemView = null, lastFresh = null, showFar = false, showSmall = false, mode = 'flip';
 const F = { q: '', cat: '', sort: 'best', aq: '' };
 
 const CATS = { art: 'Артефакты', weapon: 'Оружие', armor: 'Броня', attach: 'Обвесы и модули', ammo: 'Патроны и гранаты',
@@ -133,7 +133,8 @@ async function refresh() {
     if (r.ok) {
       const was = S && S.app;
       S = await r.json();
-      if (was && was !== S.app) return location.reload(); // программа обновилась
+      if (was && was !== S.app) { sessionStorage.fresh = 1; return location.reload(); } // программа обновилась
+      if (sessionStorage.fresh) { delete sessionStorage.fresh; toast(`Готово, теперь у тебя версия ${S.app}`, null, false, true); }
       lost = ''; connect();
       const own = S.config.hasOverlay && S.config.overlay; // тогда о жирном лоте программа звучит сама
       if (lastFat !== null && S.fats > lastFat && S.config.sound) { lastBeep = Date.now(); if (!own) fatPlay(S.config.fatSound); }
@@ -141,7 +142,7 @@ async function refresh() {
       if (lastFresh !== null && S.fresh > lastFresh && S.config.sound && Date.now() - lastBeep > 15000) { lastBeep = Date.now(); beep(); }
       lastFresh = S.fresh;
       if (lastAlert === null) lastAlert = Math.max(0, ...S.alerts.map(a => a.seq));
-      const news = S.alerts.filter(a => a.seq > lastAlert);
+      const news = S.alerts.filter(a => a.seq > lastAlert && a.id); // без предмета это об обновлении, для него есть полоса
       if (news.length && !document.hidden) {
         const a = news[news.length - 1]; lastAlert = a.seq;
         toast(`${nameOf(a.id)}: ${a.head.toLowerCase()}. ${a.text}`, a.key ? () => { mode = 'flip'; sel = a.key; chosen = true; F.q = F.cat = ''; go('deals'); const r = main.querySelector('.row[aria-pressed=true]'); if (r) r.scrollIntoView({ block: 'center' }); } : null, false, true, 'Показать');
@@ -206,20 +207,30 @@ function paint() {
   else if (view !== 'setup' && !(main.contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName))) paintPage();
 }
 
+// Полоса о новой версии. Живёт отдельно от ошибок, чтобы они её не закрывали.
+const moving = () => S && lost !== 'quit' && S.update.found && (S.update.busy || (lost && updating));
+function updateBar() {
+  const b = $('#update'), up = S.update;
+  let h = '';
+  if (moving()) h = `<p><strong>${lost ? 'Ставлю новую версию и перезапускаюсь…' : `Качаю версию ${esc(up.found)}, готово ${up.percent}%`}</strong></p><i style="width:${lost ? 100 : up.percent}%"></i>`;
+  else if (lost) h = '';
+  else if (up.err) h = `<p><strong>Не обновился.</strong> ${esc(up.err)}. <a href="${esc(up.page)}" target="_blank" rel="noopener noreferrer">Скачать руками</a></p><button class="btn" data-act="update">Ещё раз</button>`;
+  else if (up.found && skipped !== up.found) h = `<p><strong>Вышла версия ${esc(up.found)}.</strong> ${esc(up.notes.split('\n')[0].slice(0, 160))}</p><button class="link" data-act="skip">Потом</button><button class="btn" data-act="update">Обновить сейчас</button>`;
+  if (b.dataset.h !== h) { b.innerHTML = h; b.dataset.h = h; }
+  b.hidden = !h;
+}
 function banner() {
   const b = $('#banner');
   let h = '', bad = false;
-  const up = S.update;
+  updateBar();
   if (lost === 'quit') h = '<strong>Барыч выключен.</strong> Вкладку можно закрыть. Чтобы вернуться, запусти Baryga.exe.';
-  else if (up.busy || lost && up.found && updating) h = lost ? '<strong>Ставлю новую версию и перезапускаюсь…</strong>' : `<strong>Качаю версию ${esc(up.found)}, готово ${up.percent}%</strong>`;
+  else if (lost && moving()) h = '';
   else if (lost) { bad = true; h = lost === 'old' ? 'Эта вкладка осталась от прошлого раза. Закрой её и запусти Baryga.exe.' : 'Программа закрыта. Запусти Baryga.exe, и всё продолжится.'; }
   else if (S.problem === 'key') { bad = true; h = 'Аукцион не принял ключ. <button class="link" data-go="setup">Вставить заново</button>'; }
   else if (S.problem === 'access') { bad = true; h = 'Ключ верный, но доступ к аукциону закрыт. Проверь в боте, одобрена ли заявка.'; }
   else if (S.problem === 'net') { bad = true; h = 'Аукцион сейчас не отвечает: ' + esc(S.netErr) + '. Пробую снова каждые несколько секунд.'; }
   else if (S.problem === 'part') h = 'Аукцион сейчас отдаёт только часть лотов, поэтому артефакты, оружие и броню пока не проверяю: могу ошибиться с ценой.';
   else if (S.hookErr) { bad = true; h = 'Дискорд не получил сообщение: ' + esc(S.hookErr) + '.'; }
-  else if (up.err && updating) { bad = true; h = esc(up.err) + `. <button class="link" data-act="update">Ещё раз</button> <a href="${esc(up.page)}" target="_blank" rel="noopener noreferrer">Скачать руками</a>`; }
-  else if (up.found && skipped !== up.found) h = `<span><strong>Вышла версия ${esc(up.found)}.</strong> ${esc(up.notes.split('\n')[0].slice(0, 160))}</span><span class="sp"></span><button class="btn" data-act="update">Обновить</button><button class="link" data-act="skip">Потом</button>`;
   else if (S.demo) h = '<span><strong>Это демо, цены и лоты выдуманные.</strong> Чтобы увидеть настоящий аукцион, вставь ключ.</span><button class="link" data-go="setup">Вставить ключ</button>';
   if (b.dataset.h !== h) { b.innerHTML = h; b.dataset.h = h; }
   b.hidden = !h; b.className = bad ? 'bad' : '';
@@ -232,6 +243,14 @@ const relist = () => view === 'arts' ? paintArts() : paintDeals();
 
 // ---------- сделки ----------
 const pool = () => view === 'arts' ? S.artLots : mode === 'sharp' ? S.sharps : S.deals.concat(S.small);
+// Лот, который человек выбрал сам, не подменяем другим, даже если он пропал из
+// списка: скорее всего, его только что купили в игре и сейчас нажмут «Купил».
+const listed = () => pool().find(d => d.key === sel);
+function picked() {
+  const d = listed();
+  if (d && chosen) kept = d;
+  return d || (chosen && kept && kept.key === sel && !S.wallet.hold.some(p => p.dealKey === sel) ? kept : undefined);
+}
 function filtered() {
   const q = F.q.trim().toLowerCase().replace(/ё/g, 'е');
   const l = pool().filter(d => {
@@ -331,7 +350,7 @@ function putList(h, best) {
     if (k) { const b = [...list.querySelectorAll('.row')].find(x => x.dataset.key === k); if (b) b.focus({ preventScroll: true }); }
   }
   // Пока человек сам не выбрал лот, показываем чек лучшего. Но не подменяем его под курсором.
-  const lost = !pool().some(d => d.key === sel);
+  const lost = !picked();
   if (lost || (!chosen && innerWidth > 900 && !$('#side').matches(':hover'))) {
     chosen = false;
     if (innerWidth > 900) sel = (best || {}).key || null; else sel = null;
@@ -354,7 +373,7 @@ async function autoCopy(d) {
   try { await navigator.clipboard.writeText(nameOf(d.id)); copied = d.id; paintCheck(); } catch (e) { /* останется кнопка */ }
 }
 function paintCheck() {
-  const side = $('#side'), d = pool().find(x => x.key === sel);
+  const side = $('#side'), d = picked();
   let h = '';
   if (d) {
     const many = d.amount > 1, it = byId[d.id] || {}, w = S.wallet;
@@ -381,7 +400,8 @@ function paintCheck() {
       <div class="pct">${pct(d.percent)} сверху, ${d.hours < 1 ? 'уйдёт меньше чем за час' : 'уйдёт примерно за ' + dur(d.hours).replace('~', '')}</div>
       <ul class="why">${why.map(x => `<li>${x}</li>`).join('')}
       ${w.known ? d.buy <= w.balance ? `<li>После покупки в кармане останется ${rub(w.balance - d.buy)}.</li>` : `<li class="warn">Не хватает ${rub(d.buy - w.balance)}.</li>` : ''}</ul>
-      <div class="go"><button class="btn" data-act="buy"${w.known && d.buy > w.balance ? ' disabled' : ''}>Купил</button><button class="btn sec" data-act="copy">Скопировать имя</button></div>
+      ${listed() ? '' : '<p class="gone">В списке этого лота уже нет. Если его купил ты, жми «Купил», и он попадёт в покупки.</p>'}
+      <div class="go"><button class="btn" data-act="buy">Купил</button><button class="btn sec" data-act="copy">Скопировать имя</button></div>
       <div class="links"><button class="link" data-act="chart">График цены</button>${fav ? '' : '<button class="link" data-act="fav">Следить</button>'}<button class="link" data-act="hide">Скрыть лот</button><button class="link" data-act="ban">Не показывать этот предмет</button><button class="link close" data-act="close">Закрыть</button></div></div>`;
   }
   side.classList.toggle('open', !!d);
@@ -392,7 +412,7 @@ function paintCheck() {
 function paintPage() {
   main.dataset.v = view;
   const old = main.firstElementChild, y = old && old.dataset.p === view ? old.scrollTop : 0;
-  main.innerHTML = `<div class="page scroll" data-p="${view}">${{ arts: artsHTML, farm: farmHTML, cases: casesHTML, watch: watchHTML, stock: stockHTML, setup: setupHTML }[view]()}</div>`;
+  main.innerHTML = `<div class="page scroll" data-p="${view}">${{ arts: artsHTML, farm: farmHTML, cases: casesHTML, watch: watchHTML, worth: worthHTML, stock: stockHTML, setup: setupHTML }[view]()}</div>`;
   main.firstElementChild.scrollTop = y;
   if ($('#pick')) bindPick();
   if (view === 'stock' && S.wallet.capital.length > 1) capitalChart();
@@ -522,6 +542,38 @@ function bindPick() {
     if (n) { e.preventDefault(); (document.activeElement[n] || p).focus(); }
   };
 }
+// ---------- оценить то, что обвели на экране ----------
+const WORTHC = { sell: 'hit', fall: 'hit', ok: '', wait: 'good', rise: 'good', err: 'down' };
+// До какой цены ждать: обычной, а если вещь и так дорожает, то ещё на 10% выше.
+const waitFor = w => w.verdict === 'rise' ? Math.round(Math.max(w.usual, w.unit * 1.1)) : w.usual;
+function worthHTML() {
+  const c = S.config, w = S.worth, list = w ? w.items : [], over = c.hasOverlay && c.overlay;
+  const rows = list.map((d, i) => {
+    const it = byId[d.id], f = S.favs.find(x => x.id === d.id), wait = d.verdict === 'wait' || d.verdict === 'rise';
+    const who = it ? `${slot(d.id, d.q)}<div><button class="name" data-act="openworth">${esc(nameOf(d.id))}</button><div class="sub">${[it.c === 'art' ? variant(d.q, 0) : '', d.amount ? num(d.amount) + nb + 'шт.' : 'не разобрал, сколько штук'].filter(Boolean).join(', ')}</div>${d.also && d.also.length ? `<div class="sub">Или ${d.also.map(id => esc(nameOf(id))).join(', ')}: значок у них один</div>` : ''}</div>`
+      : `<span class="slot rk-${esc(d.rank)}"><img src="data:image/png;base64,${esc(d.pic)}" alt=""></span><div><span class="name">Незнакомая вещь</span>${d.amount > 1 ? `<div class="sub">${num(d.amount)}${nb}шт.</div>` : ''}</div>`;
+    const more = !wait || !d.usual ? '' : f && f.above ? `<div class="sub">Сообщу, когда будут брать от ${rub(f.above)}</div>` : '<div><button class="link" data-act="worthup">Сообщить, когда подорожает</button></div>';
+    return `<tr data-w="${i}"><td><div class="who">${who}</div></td>
+      <td>${d.done ? `<span class="${WORTHC[d.verdict] === undefined ? 'dim' : WORTHC[d.verdict]}">${esc(d.say)}</span>${more}` : '<span class="dim">Узнаю цену…</span>'}</td>
+      <td>${d.unit ? rub(d.unit) : ''}</td><td>${d.unit ? `<b>${rub(d.total)}</b>${d.amount ? '' : '<div class="sub dim">за одну</div>'}` : ''}</td>
+      <td>${d.unit ? rub(d.net) : ''}</td><td>${d.usual ? rub(d.usual) : ''}</td></tr>`;
+  }).join('');
+  const priced = list.filter(d => d.net > 0), sharp = list.some(d => d.unit && POINTED.includes((byId[d.id] || {}).c));
+  return `<h1>Оценить</h1><p class="lead">Скажу, почём сейчас берут твои вещи и что лучше: продать или подождать.</p>
+    <ol class="how">${over ? `<li>Открой в игре инвентарь и нажми <strong>${esc(c.pickKey)}</strong>. Ещё есть кнопка «Обвести вещи» в окошке поверх игры.</li><li>Экран замрёт. Обведи мышкой то, что хочешь продать.</li>` : c.hasOverlay ? '<li>Включи в «Настройках» окошко поверх игры, тогда вещи можно будет обводить прямо в ней.</li>' : ''}<li>${c.hasOverlay ? 'Или сделай' : 'Сделай'} снимок сам: Win+Shift+S, потом Ctrl+V на этой странице. <label class="link">Выбрать файл<input type="file" id="shotf" accept="image/*"></label></li></ol>
+    ${w && w.look ? '<p>Смотрю, что ты обвёл…</p>' : w && w.err ? `<p class="err">${esc(w.err)}.</p>` : ''}
+    ${priced.length > 1 ? `<div class="ledger"><div>Придёт за всё, если продать сейчас<b>${rub(priced.reduce((s, d) => s + d.net, 0))}</b></div></div>` : ''}
+    ${rows ? `<div class="wide-t"><table class="worth"><thead><tr><th>Вещь</th><th>Совет</th><th>Выставляй<br>за штуку</th><th>За всё</th><th>Придёт<br>после комиссии</th><th>Обычная цена<br>за штуку</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <p class="dim">Совет считаю по продажам за две недели. Будущего я не знаю, это подсказка, а не обещание.${sharp ? ' Заточку на значке не видно, поэтому цена за незаточенную вещь.' : ''}</p>` : ''}`;
+}
+async function sendShot(file) {
+  const pic = await createImageBitmap(file).catch(() => { throw new Error('Не смог открыть картинку'); });
+  const c = document.createElement('canvas'); c.width = pic.width; c.height = pic.height; c.getContext('2d').drawImage(pic, 0, 0);
+  const png = await new Promise(ok => c.toBlob(ok, 'image/png'));
+  const r = await fetch('/api/worth', { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: png });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Не вышло');
+  await refresh();
+}
 // Покупка, сделанная без подсказки: что уже вписано в форму.
 let own = null;
 function ownHTML() {
@@ -628,7 +680,7 @@ function setupHTML() {
     ${c.banned.length ? `<p>Эти предметы не показываю. Нажми, чтобы вернуть:</p><div class="paints">${c.banned.map(id => `<button data-act="unban" data-id="${esc(id)}">${slot(id, -1)}${esc(nameOf(id))}</button>`).join('')}</div>` : ''}</div></div>
   ${c.hasOverlay ? `<div class="set"><h2>Окошко поверх игры</h2><div class="body">
     ${tick('overlay', c.overlay, 'Показывать лучшие лоты поверх Сталзоны по клавише')}
-    ${c.overlay ? `<div class="f"><label for="ok">Клавиша</label><select class="in" id="ok" data-ok>${c.overlayKeys.map(k => `<option${k === c.overlayKey ? ' selected' : ''}>${k}</option>`).join('')}</select></div>${c.overlayErr ? `<p class="err">${esc(c.overlayErr)}</p>` : ''}
+    ${c.overlay ? `<div class="f"><label for="ok">Клавиша</label><select class="in" id="ok" data-ok>${c.overlayKeys.map(k => `<option${k === c.overlayKey ? ' selected' : ''}>${k}</option>`).join('')}</select></div>${c.overlayErr ? `<p class="err">${esc(c.overlayErr)}</p>` : `<p class="dim">А ${esc(c.pickKey)} даёт обвести вещи на экране и узнать их цену.</p>`}
     ${c.overlay ? `<div class="f"><label for="oz">Размер окошка</label><select class="in" id="oz" data-oz>${[...new Set([60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200, c.overlayZoom])].sort((a, b) => a - b).map(z => `<option value="${z}"${z === c.overlayZoom ? ' selected' : ''}>${z}%</option>`).join('')}</select><span class="dim">или кнопки − и + на самом окошке</span></div>` : ''}
     ${S.blurry ? blurryHTML() : ''}
     ${c.overlay ? tick('readMoney', c.readMoney, 'Смотреть на экран игры: сколько у меня денег и какие лоты стоят') + (c.readMoney ? `<p class="dim">Первый раз открой в игре инвентарь и нажми ${esc(c.overlayKey)}, чтобы я запомнил место. Дальше баланс обновляется сам, стоит заглянуть в инвентарь. А «Мои лоты» открой в планшете и нажми ту же клавишу, они появятся в «Покупках». Я смотрю только на картинку экрана: снимки не сохраняю и никуда не отправляю. Если вещи ещё нет в базе, запоминаю её маленькую картинку, чтобы ты её узнал.</p>` : '') : ''}
@@ -779,7 +831,7 @@ document.addEventListener('click', e => {
   if (e.target.id === 'side') { sel = null; relist(); return; }
   if (!t) return;
   if (t.dataset.go) return go(t.dataset.go);
-  if (t.classList.contains('row')) { sel = t.dataset.key; chosen = true; main.querySelectorAll('.row').forEach(r => r.setAttribute('aria-pressed', r === t)); paintCheck(); $('#side').scrollTop = 0; const d = pool().find(x => x.key === sel); if (d) autoCopy(d); return; }
+  if (t.classList.contains('row')) { sel = t.dataset.key; chosen = true; main.querySelectorAll('.row').forEach(r => r.setAttribute('aria-pressed', r === t)); paintCheck(); $('#side').scrollTop = 0; const d = picked(); if (d) autoCopy(d); return; }
   if (t.dataset.mode) { mode = t.dataset.mode; sel = null; chosen = false; main.dataset.v = ''; return paintDeals(); }
   if (t.dataset.rank) {
     const [k, r] = t.dataset.rank.split(':'), on = S.config[k];
@@ -794,7 +846,7 @@ document.addEventListener('click', e => {
   if (t.dataset.vk) { itemView.k = t.dataset.vk; return drawItem(); }
   if (t.dataset.days) { itemView.days = +t.dataset.days; return drawItem(); }
   if (t.dataset.paintSet) return cfg({ paint: t.dataset.paintSet });
-  const d = pool().find(x => x.key === sel), tr = t.closest('tr');
+  const d = picked(), tr = t.closest('tr');
   const run = {
     quit: () => act(async () => { await post('quit', {}); lost = 'quit'; if (es) es.close(); banner(); clearTimeout(retry); retry = setTimeout(refresh, 2500); }),
     skip: () => { skipped = S.update.found; banner(); },
@@ -805,7 +857,7 @@ document.addEventListener('click', e => {
     small: () => { showSmall = true; paintDeals(); },
     clear: () => { F.q = F.cat = ''; main.dataset.v = ''; paintDeals(); },
     close: () => { sel = null; relist(); },
-    copy: () => copyName(d.id),
+    copy: () => { chosen = true; kept = d; copyName(d.id); },
     copyitem: () => copyName(itemView.id),
     chart: () => openItem(d.id, d.q, d.p),
     reopen: () => openItem(itemView.id, itemView.q, itemView.p),
@@ -816,12 +868,14 @@ document.addEventListener('click', e => {
     unban: () => act(async () => { await post('ban', { id: t.dataset.id, on: false }); await refresh(); paintPage(); }),
     ownitem: () => { own = { id: itemView.id, q: itemView.q, p: itemView.p > 0 ? itemView.p : '' }; go('stock'); const i = main.querySelector('[data-own=price]'); i.focus(); i.scrollIntoView({ block: 'center' }); },
     ownback: () => { own = null; paintPage(); $('#pick').focus(); },
-    buy: () => act(async () => { t.disabled = true; try { const n = await post('buy', { key: d.key }); sel = null; await refresh(); toast(S.wallet.known ? 'Записал. В кармане ' + rub(S.wallet.balance) : 'Записал в покупки', () => act(async () => { await post('unbuy', { n: +n }); refresh(); })); } finally { t.disabled = false; } }),
+    buy: () => act(async () => { t.disabled = true; try { const n = await post('buy', { key: d.key }); sel = null; await refresh(); toast(S.wallet.known ? 'Записал в покупки. В кармане ' + rub(S.wallet.balance) : 'Записал в покупки', () => act(async () => { await post('unbuy', { n: +n }); refresh(); })); } finally { t.disabled = false; } }),
     soldlot: () => act(async () => { const p = S.wallet.hold.find(h => h.n === +tr.dataset.n), gain = +await post('sell', { n: p.n, price: p.list }); t.blur(); await refresh(); paintPage(); toast(p.noCost ? 'Записал, продано за ' + rub(p.list) : gain >= 0 ? 'Красава, чистыми ' + plus(gain) : 'Записал, в этот раз ' + plus(gain)); }),
     unlist: () => act(async () => { await post('unlist', { n: +tr.dataset.n }); toast('Лот снят, вещь снова у тебя'); t.blur(); await refresh(); paintPage(); }),
     unsell: () => act(async () => { await post('unsell', { n: +tr.dataset.n }); toast('Вернул вещь в покупки'); t.blur(); await refresh(); paintPage(); }),
     unbuy: () => act(async () => { await post('unbuy', { n: +tr.dataset.n }); toast('Покупка убрана, деньги снова в кармане'); t.blur(); await refresh(); paintPage(); }),
     open: () => { const p = tr.dataset.id ? S.favs.find(f => f.id === tr.dataset.id) : S.wallet.hold.find(h => h.n === +tr.dataset.n); openItem(p.id, p.q, p.p); },
+    openworth: () => { const w = S.worth.items[+tr.dataset.w]; openItem(w.id, w.q, 0); },
+    worthup: () => act(async () => { const w = S.worth.items[+tr.dataset.w], f = S.favs.find(x => x.id === w.id) || { q: w.q, p: w.q >= 0 ? 0 : -1, below: 0 }, up = waitFor(w); await post('fav', { id: w.id, on: true, q: f.q, p: f.p, below: f.below, above: up }); toast('Сообщу, когда будут брать от ' + rub(up)); t.blur(); await refresh(); paintPage(); }),
     farmon: () => cfg({ farmOn: true }).then(() => { t.blur(); paintPage(); }),
     openart: () => openItem(t.closest('tr').dataset.farmId, +t.dataset.q, Math.max(artLevel, 0)),
     openfarm: () => openItem(t.closest('tr').dataset.farmId, -1, 0),
@@ -877,6 +931,7 @@ document.addEventListener('submit', e => {
 });
 document.addEventListener('change', e => {
   const t = e.target;
+  if (t.id === 'shotf') { const f = t.files[0]; t.blur(); return f && act(() => sendShot(f)); }
   if (t.dataset.c) return cfg({ [t.dataset.c]: t.checked }).then(late);
   if ('shto' in t.dataset) return cfg({ sharpTo: +t.value });
   if (t.dataset.farm) return cfg({ farm: [...main.querySelectorAll('[data-farm]')].filter(x => x.checked).map(x => x.dataset.farm) });
@@ -915,6 +970,8 @@ document.addEventListener('change', e => {
 document.addEventListener('input', e => { if (e.target.dataset.own && own) own[e.target.dataset.own] = e.target.value; });
 // Если вставили сразу обе строки, раскладываем их по своим полям.
 document.addEventListener('paste', e => {
+  const shot = view === 'worth' && !itemView && [...e.clipboardData.files].find(f => f.type.startsWith('image/'));
+  if (shot) { e.preventDefault(); return act(() => sendShot(shot)); }
   if (e.target.id !== 'kid' && e.target.id !== 'ksec') return;
   const k = parseKey(e.clipboardData.getData('text'));
   if (k.id && k.secret) { e.preventDefault(); $('#kid').value = k.id; $('#ksec').value = k.secret; }

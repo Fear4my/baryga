@@ -37,9 +37,47 @@ type itemState struct {
 	stock    map[kind]int // сколько каких лотов стоит, если артефакт
 	need     []demand     // и какой на него спрос
 	cheapest int64
-	lucky    bool   // в прошлый запуск тут были выгодные лоты
-	never    bool   // ни лотов, ни продаж: на аукцион его не выставить
-	picks    []Deal // выгодные лоты на артефакты, которые берут
+	lucky    bool       // в прошлый запуск тут были выгодные лоты
+	never    bool       // ни лотов, ни продаж: на аукцион его не выставить
+	picks    []Deal     // выгодные лоты на артефакты, которые берут
+	past     []pastDeal // недавно пропавшие лоты: вдруг их купил ты
+}
+
+// pastDeal это лот, который Барыч показывал, а потом он пропал с аукциона.
+type pastDeal struct {
+	Deal
+	at time.Time // когда заметили пропажу
+}
+
+// pastLife говорит, сколько помнить пропавший лот. Часа хватит, чтобы
+// вернуться из игры и нажать «Купил».
+const pastLife = time.Hour
+
+// offers это все лоты предмета, о которых шла речь: и живые, и недавно пропавшие.
+func (s *itemState) offers() []Deal {
+	out := slices.Concat(s.deals, s.sharps, s.picks)
+	for _, p := range s.past {
+		out = append(out, p.Deal)
+	}
+	return out
+}
+
+// remember откладывает лоты, которые были до проверки, а теперь пропали.
+func (s *itemState) remember(was []Deal, now time.Time) {
+	known := map[string]bool{}
+	for _, d := range slices.Concat(s.deals, s.sharps, s.picks) {
+		known[d.Key] = true
+	}
+	s.past = slices.DeleteFunc(s.past, func(p pastDeal) bool { return known[p.Key] || now.Sub(p.at) > pastLife })
+	for _, p := range s.past {
+		known[p.Key] = true
+	}
+	for _, d := range was {
+		if !known[d.Key] {
+			known[d.Key] = true
+			s.past = append(s.past, pastDeal{d, now})
+		}
+	}
 }
 
 type App struct {
@@ -84,6 +122,7 @@ type App struct {
 	lotsMu     sync.Mutex
 	lotShift   time.Duration // насколько часы компьютера расходятся с аукционом
 	over       overlayer     // окошко поверх игры, nil если его нет
+	worth      *worthView    // что обвели на экране, чтобы узнать цену
 	quit       chan string   // сюда приходит просьба закрыться; непустая строка это что запустить вместо себя
 }
 
@@ -566,7 +605,9 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int, dig bool) error {
 	lots, total, err := fetchLots(ctx, m, s.id, lp, upTo)
 	if errors.Is(err, errNoItem) {
 		a.mu.Lock()
+		was := s.deals
 		s.scanned, s.lots, s.deals, s.total, s.lucky = time.Now(), nil, nil, 0, false
+		s.remember(was, s.scanned)
 		if dig {
 			s.deepAt = s.scanned // иначе копатель спрашивал бы его снова и снова
 		}
@@ -664,6 +705,7 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int, dig bool) error {
 			deals[i].Found = now.UnixMilli()
 		}
 	}
+	was := slices.Concat(s.deals, s.sharps, s.picks)
 	s.lots, s.total, s.sales, s.covered, s.histAt = lots, total, sales, covered, histAt
 	s.deals, s.scanned, s.cheapest = deals, now, cheapest
 	s.never, s.lucky = s.never && total == 0, false
@@ -683,6 +725,7 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int, dig bool) error {
 			}
 		}
 	}
+	s.remember(was, now)
 	if farm {
 		s.farm = farmOf(s.id, lots, s.long(), now)
 	}
@@ -782,6 +825,8 @@ type alert struct {
 	Head  string `json:"head"`
 	Text  string `json:"text"`
 	Short string `json:"-"` // то же самое покороче, для окошка поверх игры
+
+	Update string `json:"-"` // номер новой версии, если рядом нужна кнопка «Обновить сейчас»
 
 	Amount int `json:"amount"`
 }

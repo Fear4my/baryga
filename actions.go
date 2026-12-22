@@ -175,11 +175,19 @@ func (a *App) seeMoney(v int64) bool {
 }
 
 // paidAlready проверяет, не ушли ли эти деньги со счёта ещё до нажатия «Купил»:
-// тогда второй раз вычитать их нельзя.
-func (a *App) paidAlready(sum int64) bool {
+// тогда второй раз вычитать их нельзя. Если купили несколько вещей подряд, со
+// счёта ушла их общая сумма. Поэтому, когда на вещь уже не хватает (short), ищем
+// её цену и внутри большей траты.
+func (a *App) paidAlready(sum int64, short bool) bool {
 	for i, d := range a.drops {
 		if d.sum == sum && time.Since(d.at) < time.Hour {
 			a.drops = append(a.drops[:i:i], a.drops[i+1:]...)
+			return true
+		}
+	}
+	for i, d := range a.drops {
+		if short && d.sum > sum && time.Since(d.at) < time.Hour {
+			a.drops[i].sum -= sum
 			return true
 		}
 	}
@@ -191,14 +199,14 @@ func (a *App) buy(key string) (string, error) {
 	defer a.mu.Unlock()
 	w := a.wallet()
 	for _, s := range a.st {
-		for _, d := range slices.Concat(s.deals, s.sharps, s.picks) {
+		for _, d := range s.offers() {
 			if d.Key != key {
 				continue
 			}
 			if a.hidden[key] {
 				return "", errors.New("Этот лот уже записан")
 			}
-			paid := a.paidAlready(d.Buy)
+			paid := a.paidAlready(d.Buy, w.Known && d.Buy > w.Balance)
 			if w.Known && !paid && d.Buy > w.Balance {
 				return "", errors.New("Не хватает " + money(d.Buy-w.Balance) + ". Если деньги есть, поправь баланс наверху")
 			}
@@ -222,7 +230,7 @@ func (a *App) buy(key string) (string, error) {
 			}
 			a.hidden[key] = true
 			// Лот куплен, предлагать его для другого дела уже нельзя.
-			for _, o := range slices.Concat(s.deals, s.sharps, s.picks) {
+			for _, o := range s.offers() {
 				if o.Buy == d.Buy && o.Ends == d.Ends && o.Q == d.Q && o.P == d.P {
 					a.hidden[o.Key] = true
 				}
@@ -233,7 +241,7 @@ func (a *App) buy(key string) (string, error) {
 			return itoa(w.Next), nil
 		}
 	}
-	return "", errors.New("Этого лота уже нет: его купили или сняли")
+	return "", errors.New("Этот лот я уже забыл. Добавь его сам: «Покупки», раздел «Купил сам, без подсказки?»")
 }
 
 // unbuy отменяет покупку, записанную по ошибке, и возвращает деньги на счёт.
