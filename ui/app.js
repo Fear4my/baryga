@@ -172,6 +172,14 @@ function farmBar() {
   b.hidden = !h || (view === 'farm' && !itemView); // на вкладке «Фарм» то же самое видно и так
 }
 
+// Сколько запросов к аукциону осталось. Живёт в настройках и обновляется само.
+function paintLimits() {
+  const p = $('#lim'), l = S.limits;
+  if (!p) return;
+  const left = S.config.paused ? '' : ` За последнюю минуту сделал <strong class="num">${num(l.used)}</strong>.`;
+  p.innerHTML = l.max ? `Аукцион разрешает <strong class="num">${num(l.max)}</strong> ${plural(l.max, 'запрос', 'запроса', 'запросов')} в минуту, это примерно ${dec(l.max / 60, 1)} в секунду. Сейчас осталось <strong class="num">${num(l.left)}</strong>.${left}`
+    : `Сколько запросов в минуту разрешает аукцион, узнаю с первым ответом.${left}`;
+}
 function paint() {
   document.documentElement.dataset.paint = S.config.paint;
   document.querySelectorAll('nav button').forEach(b => {
@@ -192,6 +200,7 @@ function paint() {
   const busy = S.lastId ? `, последний: ${esc(nameOf(S.lastId))}` : '';
   $('#status').innerHTML = S.config.paused ? 'Поиск на паузе' : `Проверено ${num(S.scanned)} из ${num(S.total)} предметов${busy}`;
   banner(); farmBar();
+  paintLimits();
   if (itemView) return;
   if (view === 'deals') paintDeals();
   else if (view !== 'setup' && !(main.contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName))) paintPage();
@@ -383,6 +392,7 @@ function paintPage() {
   main.firstElementChild.scrollTop = y;
   if ($('#pick')) bindPick();
   if (view === 'stock' && S.wallet.capital.length > 1) capitalChart();
+  if (view === 'setup') paintLimits();
 }
 // Всё, что можно нафармить и налутать: сначала то, что подорожало сильнее.
 let farmSort = 'up';
@@ -558,7 +568,7 @@ function setupHTML() {
     : `<ol class="steps"><li>На своём сервере открой настройки канала, раздел «Интеграции», потом «Вебхуки».</li><li>Создай вебхук и нажми «Копировать URL вебхука».</li><li>Вставь ссылку сюда, и я пришлю проверочное сообщение.</li></ol>
        <form id="hookf" class="f"><input class="in wide" id="hookt" type="password" autocomplete="off" aria-label="Ссылка вебхука" placeholder="https://discord.com/api/webhooks/…"><button class="btn">Подключить</button></form><p class="err" id="hooke" hidden></p>`;
   return `<h1>Настройки</h1>
-  <div class="set"><h2>Ключ от аукциона</h2><div class="body">${key}<p class="dim">Ключ хранится только на этом компьютере. Программу можно отдать другу: ключа внутри нет.</p></div></div>
+  <div class="set"><h2>Ключ от аукциона</h2><div class="body">${key}${S.demo ? '' : '<p id="lim"></p>'}<p class="dim">Ключ хранится только на этом компьютере. Программу можно отдать другу: ключа внутри нет.</p></div></div>
   <div class="set"><h2>Дискорд</h2><div class="body">${hook}${S.demo ? '<p class="dim">Пока включено демо, лоты в канал не отправляю: они выдуманные.</p>' : ''}</div></div>
   <div class="set"><h2>Что считать выгодным</h2><div class="body">
     <div class="f"><label for="mp">Прибыль от</label><input class="in" id="mp" data-n="minPercent" value="${dec(c.minPercent, 1)}"><span>%</span></div>

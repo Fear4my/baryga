@@ -43,6 +43,47 @@ type limiter struct {
 	gap    time.Duration // пауза между запросами обхода
 	marks  []time.Time
 	pause  time.Time
+
+	// Что про лимит сказал сам сервер. Он считает в очках.
+	points, left int
+	reset        time.Time
+}
+
+const reqCost = 2 // столько очков стоит один запрос
+
+// told запоминает, сколько разрешает сервер, и подстраивает под это обход.
+func (l *limiter) told(points, left int, reset time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.left, l.reset = left, reset
+	if points == l.points {
+		return
+	}
+	l.points = points
+	l.budget = max(points/reqCost-10, l.spare+1)
+	l.gap = l.window * 97 / 100 / time.Duration(l.budget-l.spare)
+}
+
+// limitView это запросы к аукциону для страницы: всё уже в запросах, не в очках.
+type limitView struct {
+	Max  int `json:"max"`  // сколько сервер разрешает в минуту, 0 пока не сказал
+	Left int `json:"left"` // сколько из них осталось сейчас
+	Used int `json:"used"` // сколько сделали за последнюю минуту
+}
+
+func (l *limiter) view(now time.Time) limitView {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	v := limitView{Max: l.points / reqCost, Left: l.left / reqCost}
+	if now.After(l.reset) {
+		v.Left = v.Max // минута кончилась, счётчик начался заново
+	}
+	for _, t := range l.marks {
+		if now.Sub(t) < l.window {
+			v.Used++
+		}
+	}
+	return v
 }
 
 type urgentKey struct{}
@@ -262,7 +303,14 @@ func (a *apiMarket) readLimits(h http.Header, code int) {
 		a.lim.stopUntil(reset)
 		return
 	}
-	if left, err := strconv.Atoi(h.Get("X-Ratelimit-Remaining")); err == nil && left < 6 {
+	left, err := strconv.Atoi(h.Get("X-Ratelimit-Remaining"))
+	if err != nil {
+		return
+	}
+	if points, err := strconv.Atoi(h.Get("X-Ratelimit-Limit")); err == nil && points >= 40 && points <= 10000 {
+		a.lim.told(points, left, reset)
+	}
+	if left < 6 {
 		a.lim.stopUntil(reset)
 	}
 }

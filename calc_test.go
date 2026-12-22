@@ -245,6 +245,46 @@ func TestLimiter(t *testing.T) {
 	}
 }
 
+func TestLimitsTold(t *testing.T) {
+	a := newApp(t.TempDir(), "")
+	m := newAPI("http://127.0.0.1:1", "RU", "1", "x", a.lim)
+	if v := a.lim.view(time.Now()); v != (limitView{}) {
+		t.Fatal(v)
+	}
+	say := func(limit, left string, reset time.Time) {
+		h := http.Header{}
+		h.Set("X-Ratelimit-Limit", limit)
+		h.Set("X-Ratelimit-Remaining", left)
+		h.Set("X-Ratelimit-Reset", fmt.Sprint(reset.UnixMilli()))
+		m.readLimits(h, 200)
+	}
+	now := time.Now()
+	gap := a.lim.gap
+	a.lim.wait(context.Background())
+	say("400", "150", now.Add(30*time.Second))
+	if v := a.lim.view(time.Now()); v != (limitView{Max: 200, Left: 75, Used: 1}) {
+		t.Fatal(v)
+	}
+	if a.lim.budget != 190 || a.lim.gap < gap-5*time.Millisecond || a.lim.gap > gap+5*time.Millisecond {
+		t.Fatal("обычный лимит не должен менять скорость", a.lim.budget, a.lim.gap)
+	}
+	if v := a.lim.view(now.Add(31 * time.Second)); v.Left != 200 {
+		t.Fatal("минута прошла, счётчик должен обнулиться", v)
+	}
+	say("800", "700", now.Add(30*time.Second))
+	if a.lim.budget != 390 || a.lim.gap > 170*time.Millisecond {
+		t.Fatal("разрешили больше, а быстрее не стало", a.lim.budget, a.lim.gap)
+	}
+	say("100", "90", now.Add(30*time.Second))
+	if a.lim.budget != 40 || a.lim.gap < time.Second {
+		t.Fatal("разрешили меньше, а медленнее не стало", a.lim.budget, a.lim.gap)
+	}
+	say("5", "3", now.Add(30*time.Second)) // чепуху не слушаем, но паузу держим
+	if a.lim.budget != 40 || !a.lim.pause.After(now) {
+		t.Fatal(a.lim.budget, a.lim.pause)
+	}
+}
+
 func TestWallet(t *testing.T) {
 	a := newApp(t.TempDir(), "")
 	a.market = newDemo(1)
