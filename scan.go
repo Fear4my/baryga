@@ -37,6 +37,7 @@ type itemState struct {
 	stock    map[kind]int // сколько каких лотов стоит, если артефакт
 	need     []demand     // и какой на него спрос
 	cheapest int64
+	lucky    bool // в прошлый запуск тут были выгодные лоты
 }
 
 type App struct {
@@ -60,6 +61,9 @@ type App struct {
 	lastID     string
 	lastAt     time.Time
 	started    time.Time
+	region     string // чей аукцион сейчас смотрим
+	saving     sync.Mutex
+	knew       int   // сколько предметов можно было не проверять: помним с прошлого раза
 	fresh      int64 // счётчик новых сделок по карману, для звука
 	fats       int64 // счётчик жирных лотов, у них звук свой
 	hookErr    string
@@ -84,7 +88,7 @@ type App struct {
 func newApp(dir, apiURL string) *App {
 	return &App{dir: dir, apiURL: apiURL, cfg: loadConfig(dir + "/config.json"), hidden: map[string]bool{},
 		notified: map[string]time.Time{}, alerted: map[string]int64{}, subs: map[chan struct{}]bool{},
-		lim: &limiter{budget: 190, window: time.Minute, spare: 20, gap: 350 * time.Millisecond}, itemTTL: map[string]*itemPage{}, lastSub: time.Now(), quit: make(chan string, 1)}
+		lim: &limiter{budget: 190, window: time.Minute, spare: 10, gap: 325 * time.Millisecond}, itemTTL: map[string]*itemPage{}, lastSub: time.Now(), quit: make(chan string, 1)}
 }
 
 func (a *App) save() {
@@ -139,7 +143,7 @@ func (a *App) restart() {
 	a.st, a.order = map[string]*itemState{}, nil
 	a.hidden, a.notified, a.alerted = map[string]bool{}, map[string]time.Time{}, map[string]int64{}
 	a.itemTTL, a.notes = map[string]*itemPage{}, nil
-	a.started = time.Now()
+	a.started, a.knew, a.region = time.Now(), 0, a.cfg.Region
 	if m, ok := a.market.(*demoMarket); ok {
 		for _, f := range a.cfg.Favs {
 			m.ensure(f.ID)
@@ -169,10 +173,13 @@ func (a *App) restart() {
 	for _, id := range a.order {
 		a.st[id] = &itemState{id: id}
 	}
+	if !a.market.Demo() {
+		a.loadCache()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
 	for i := 0; i < 4; i++ {
-		go a.worker(ctx, a.gen)
+		go a.worker(ctx, a.gen, i == 0)
 	}
 	go a.notifier(ctx, a.gen)
 	a.wallet()
@@ -219,8 +226,11 @@ func (a *App) skip(id string) bool {
 
 // wanted решает, показывать ли сделку. За чем человек следит сам,
 // то фильтры по категориям и редкости не прячут.
-func (a *App) wanted(d Deal) bool {
-	if a.banned(d.ID) || !a.passes(d) {
+func (a *App) wanted(d Deal) bool { return a.passes(d) && a.chosen(d) }
+
+// chosen это то же самое, но без оглядки на прибыль.
+func (a *App) chosen(d Deal) bool {
+	if a.banned(d.ID) {
 		return false
 	}
 	if a.isFav(d.ID) {
@@ -243,8 +253,12 @@ func (a *App) interval(s *itemState, fav bool, cash int64) time.Duration {
 		d = 10 * time.Minute
 	case s.perDay > 0:
 		d = 30 * time.Minute
+	case s.histAt.IsZero() && s.total > 0:
+		d = 10 * time.Minute // лоты видели, а продажи ещё нет
+	case s.histAt.IsZero():
+		return time.Hour // никто не продавал, а бывают ли продажи, не спрашивали
 	default:
-		return 6 * time.Hour
+		return 12 * time.Hour
 	}
 	if cash > 0 && s.cheapest > cash {
 		d *= 3 // всё равно не по карману
@@ -252,24 +266,27 @@ func (a *App) interval(s *itemState, fav bool, cash int64) time.Duration {
 	return d
 }
 
-func (a *App) next() *itemState {
+// next выбирает, кого проверить следующим. Обычные работники ищут сделки, а
+// копатель (digger) читает длинную историю для «Фарма», «Кейсов» и «Артефактов».
+// Так вкладки заполняются, но сделкам не мешают. dig значит «читай длинную».
+func (a *App) next(digger bool) (best *itemState, dig bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.cfg.Paused || a.fatal != nil {
-		return nil
+		return nil, false
 	}
 	now := time.Now()
 	favs := a.held() // купленное проверяем так же часто, как избранное
 	for _, f := range a.cfg.Favs {
 		favs[f.ID] = true
 	}
-	farm := map[string]bool{}
+	tabs := map[string]bool{} // то, что видно на вкладках
 	for _, id := range slices.Concat(farmList, stashList) {
-		farm[id] = a.farmed(id)
+		tabs[id] = a.farmed(id)
 	}
 	caseOnce.Do(loadCases)
 	for _, c := range caseItems {
-		farm[c.id] = !a.banned(c.id)
+		tabs[c.id] = !a.banned(c.id)
 	}
 	cash := int64(0)
 	if w := a.wallet(); w.Known {
@@ -278,30 +295,44 @@ func (a *App) next() *itemState {
 	// Если аукцион отдаёт неполные данные, качество и заточка в них не видны.
 	// Тогда артефакты, оружие и броню не трогаем, чтобы не соврать с ценой.
 	part := a.partial()
-	var best *itemState
-	bestR := 1.0
+	var hole *itemState
+	bestR, holeR := .3, 0.0 // пока есть свободные запросы, проверяем и чуть раньше срока
 	for _, id := range a.order {
 		s := a.st[id]
-		if s.busy || (!favs[id] && !farm[id] && a.skip(id)) || (part && uneven(id)) {
+		if s.busy || (!favs[id] && !tabs[id] && a.skip(id)) || (part && uneven(id)) {
 			continue
 		}
-		r := 1.5
+		if a.wantsDeep(id) && now.Sub(s.deepAt) > deepTTL {
+			// Сначала то, чего ещё нет совсем, и сначала короткие вкладки.
+			r := 1.0
+			if s.deepAt.IsZero() {
+				r = 3
+			}
+			if tabs[id] {
+				r++
+			}
+			if r > holeR {
+				hole, holeR = s, r
+			}
+		}
+		r := 2.5
 		if s.scanned.IsZero() {
+			// Первый круг: сначала то, что продаётся чаще и где уже находились сделки.
+			// Богатому интереснее дорогие вещи, остальным мелочь, которая уходит быстро.
+			if c := catOf(id); (cash > 20_000_000) == (c == "art" || c == "weapon" || c == "armor") {
+				r += .4
+			}
+			r += math.Min(s.perDay, 60) / 20
+			if s.lucky {
+				r += 4
+			}
 			if favs[id] {
 				r = 100
-			} else if farm[id] {
-				r = 2 // их немного, а вкладка «Фарм» без них пустая
 			}
 		} else {
 			every := a.interval(s, favs[id], cash)
-			if farm[id] {
+			if tabs[id] {
 				every = min(every, 10*time.Minute)
-				if s.deepAt.IsZero() {
-					every = min(every, 2*time.Minute) // обычную цену ещё не знаем
-				}
-			}
-			if s.deepAt.IsZero() && catOf(id) == "art" {
-				every = min(every, 5*time.Minute) // спрос ещё не посчитан, даже если вещь никому не нужна
 			}
 			r = float64(now.Sub(s.scanned)) / float64(every)
 		}
@@ -309,10 +340,13 @@ func (a *App) next() *itemState {
 			best, bestR = s, r
 		}
 	}
+	if hole != nil && (digger || best == nil) {
+		best, dig = hole, true
+	}
 	if best != nil {
 		best.busy = true
 	}
-	return best
+	return
 }
 
 func (a *App) partial() bool {
@@ -320,14 +354,14 @@ func (a *App) partial() bool {
 	return ok && m.Partial()
 }
 
-func (a *App) worker(ctx context.Context, gen int) {
+func (a *App) worker(ctx context.Context, gen int, digger bool) {
 	for ctx.Err() == nil {
-		s := a.next()
+		s, dig := a.next(digger)
 		if s == nil {
 			sleep(ctx, 400*time.Millisecond)
 			continue
 		}
-		err := a.scan(ctx, s, gen)
+		err := a.scan(ctx, s, gen, dig)
 		a.mu.Lock()
 		s.busy = false
 		if a.gen != gen {
@@ -374,6 +408,47 @@ func fetchLots(ctx context.Context, m Market, id string, pages int, upTo int64) 
 	return all, total, nil
 }
 
+// promising говорит, может ли тут вообще быть сделка, если смотреть на одни
+// лоты. Продать дороже соседних лотов не выйдет (так считает и quoteLot),
+// поэтому дешёвый лот видно сразу, без истории продаж.
+func (a *App) promising(lots []Lot) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	type kind struct {
+		v Variant
+		b int
+	}
+	by := map[kind][]Lot{}
+	for _, l := range lots {
+		if l.Buyout > 0 && l.Amount > 0 {
+			k := kind{l.V, bucket(l.Amount)}
+			by[k] = append(by[k], l)
+		}
+	}
+	for _, same := range by {
+		if len(same) == 1 {
+			return true // сравнить не с чем, нужны продажи
+		}
+		for i, l := range same {
+			var others []float64
+			for j, o := range same {
+				if i != j {
+					others = append(others, o.Unit())
+				}
+			}
+			sort.Float64s(others)
+			d := makeDeal("", l, Quote{Sell: quantile(others, .25), PerDay: 1}, a.cfg.Fee)
+			if d.Profit > 0 && (d.Percent >= a.cfg.MinPercent || a.passes(d)) {
+				return true
+			}
+			if i > len(same)/2 {
+				break // дальше только дороже
+			}
+		}
+	}
+	return false
+}
+
 // fetchSales читает историю, пока не наберёт нужное число дней.
 func fetchSales(ctx context.Context, m Market, id string, days float64, pages int) ([]Sale, float64, error) {
 	var all []Sale
@@ -406,7 +481,7 @@ func fetchSales(ctx context.Context, m Market, id string, days float64, pages in
 	return all, covered, nil
 }
 
-func (a *App) scan(ctx context.Context, s *itemState, gen int) error {
+func (a *App) scan(ctx context.Context, s *itemState, gen int, dig bool) error {
 	a.mu.Lock()
 	m, days, fee, minSales := a.market, a.cfg.Days, a.cfg.Fee, a.cfg.MinSales
 	held, rise := a.held()[s.id], false
@@ -417,8 +492,10 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int) error {
 	sales, covered, histAt := s.sales, s.covered, s.histAt
 	hot := len(s.deals) > 0
 	farm := a.farmed(s.id)
-	// Длинная история стоит много запросов, поэтому сперва обходим всех по разу.
-	dig := a.wantsDeep(s.id) && time.Since(s.deepAt) > deepTTL && !s.scanned.IsZero()
+	// Первый взгляд дешёвый: лоты и одна страница продаж. А если помним продажи
+	// с прошлого запуска, то и вовсе одни лоты.
+	look := s.scanned.IsZero() && !fav && !farm && !dig
+	glance := look && !histAt.IsZero() && time.Since(histAt) < oldSales
 	deep, deepAt, deepCov := s.deep, s.deepAt, s.deepCov
 	upTo := int64(0)
 	for _, p := range a.listed(s.id) {
@@ -450,25 +527,49 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int) error {
 	if err != nil {
 		return err
 	}
-	if time.Since(histAt) > histTTL && (total > 0 || fav || histAt.IsZero()) {
-		if sales, covered, err = fetchSales(ctx, m, s.id, days, hp); err != nil {
-			return err
-		}
+	recent := func(all []Sale) (out []Sale) {
 		cut := time.Now().Add(-time.Duration(days * 24 * float64(time.Hour)))
-		n := 0
-		for _, x := range sales {
+		for _, x := range all {
 			if x.Time.After(cut) {
-				sales[n] = x
-				n++
+				out = append(out, x)
 			}
 		}
-		sales, histAt = append([]Sale(nil), sales[:n]...), time.Now()
+		return slices.Clip(out)
 	}
 	if dig {
 		if deep, deepCov, err = fetchDeep(ctx, m, s.id, farm); err != nil {
 			return err
 		}
 		deep, deepAt = slices.Clip(deep), time.Now()
+		if !farm { // страницы шли подряд, значит, свежие продажи уже прочитаны
+			sales, covered, histAt = recent(deep), math.Min(deepCov, days), deepAt
+		}
+	}
+	reread := func() error {
+		all, c, err := fetchSales(ctx, m, s.id, days, hp)
+		if err == nil {
+			sales, covered, histAt = recent(all), c, time.Now()
+		}
+		return err
+	}
+	if len(lots) > 0 && !fav && !farm && !art && !a.promising(lots) {
+		// Дороже соседних лотов всё равно не продать, а дешевле их тут ничего нет.
+		// Значит, и продажи смотреть незачем.
+		glance = glance || look
+		if !histAt.IsZero() {
+			histTTL = oldSales
+		}
+	}
+	thin := glance && time.Since(histAt) > histTTL // продажи неполные или старые
+	if time.Since(histAt) > histTTL && (total > 0 || fav || farm) && !glance {
+		full := hp
+		if look {
+			hp = 1
+		}
+		if err := reread(); err != nil {
+			return err
+		}
+		thin, hp = look && covered < days, full
 	}
 	now := time.Now()
 	a.mu.Lock()
@@ -476,7 +577,20 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int) error {
 	a.mu.Unlock()
 	whole := lots
 	lots, seen := splitMine(mine, lots)
-	deals := findDeals(s.id, lots, sales, quoteOpts{Now: now, Days: days, Covered: covered, MinSales: minSales}, fee)
+	find := func() []Deal {
+		return findDeals(s.id, lots, sales, quoteOpts{Now: now, Days: days, Covered: covered, MinSales: minSales}, fee)
+	}
+	deals := find()
+	if thin && len(deals) > 0 {
+		// Прежде чем советовать, сверяемся со свежими и полными продажами.
+		if err := reread(); err != nil {
+			return err
+		}
+		deals, thin = find(), false
+	}
+	if thin && !glance && !histAt.IsZero() {
+		histAt = now.Add(-histTTL) // в следующий раз прочитаем как следует
+	}
 	cheapest := int64(0)
 	for _, l := range lots {
 		if l.Buyout > 0 && (cheapest == 0 || l.Buyout < cheapest) {

@@ -54,7 +54,7 @@ func logf(f string, args ...any) {
 }
 
 // appVersion при выпуске подставляется из номера версии на GitHub.
-var appVersion = "1.12"
+var appVersion = "1.13"
 
 type instance struct {
 	Host  string `json:"host"`
@@ -181,6 +181,7 @@ func main() {
 	url := "http://" + host + "/?k=" + token
 	logf("запуск %s на %s", appVersion, host)
 	go app.watchUpdates()
+	go app.keepCache()
 
 	over := startOverlay(app, func() { openTab(url) })
 	app.mu.Lock()
@@ -201,6 +202,7 @@ func main() {
 		}
 	}
 	next := app.waitClose(closed, *window, *noWindow)
+	app.saveCache()
 	if over != nil {
 		over.close()
 	}

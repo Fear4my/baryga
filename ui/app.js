@@ -4,7 +4,7 @@
 const $ = s => document.querySelector(s);
 const main = $('#main');
 let S = null, items = [], byId = {};
-let view = 'deals', sel = null, chosen = false, itemView = null, lastFresh = null, showFar = false, mode = 'flip';
+let view = 'deals', sel = null, chosen = false, itemView = null, lastFresh = null, showFar = false, showSmall = false, mode = 'flip';
 const F = { q: '', cat: '', sort: 'best' };
 
 const CATS = { art: 'Артефакты', weapon: 'Оружие', armor: 'Броня', attach: 'Обвесы и модули', ammo: 'Патроны и гранаты',
@@ -219,7 +219,7 @@ function banner() {
 function go(v) { view = v; itemView = null; sel = v === 'deals' ? sel : null; main.innerHTML = ''; main.dataset.v = ''; paint(); if (v !== 'deals') paintPage(); }
 
 // ---------- сделки ----------
-const pool = () => mode === 'sharp' ? S.sharps : S.deals;
+const pool = () => mode === 'sharp' ? S.sharps : S.deals.concat(S.small);
 function filtered() {
   const q = F.q.trim().toLowerCase().replace(/ё/g, 'е');
   const l = pool().filter(d => {
@@ -266,6 +266,8 @@ function paintDeals() {
   if ($('#franks').dataset.v !== rk) { $('#franks').dataset.v = rk; $('#franks').innerHTML = rankChips('gearRanks', S.config.gearRanks, 'Какое снаряжение показывать'); }
   const all = filtered(), known = S.wallet.known;
   if (mode === 'sharp') return paintSharp(all, known);
+  const tiny = new Set(S.small.map(d => d.key)), small = all.filter(d => tiny.has(d.key)), left = S.left ? `Полный круг займёт ещё ${S.left < 1.5 ? 'около минуты' : `минут ${num(Math.ceil(S.left))}`}, находки появляются по дороге.` : '';
+  all.splice(0, all.length, ...all.filter(d => !tiny.has(d.key)));
   const plan = all.filter(d => d.plan), fat = all.filter(d => d.fat && d.afford && !d.plan), can = all.filter(d => d.afford && !d.plan && !d.fat), far = all.filter(d => !d.afford);
   let h = '';
   if (fat.length) h += '<div class="group"><h2>Жирные лоты</h2><p>Тут хорошо и в процентах, и в рублях.</p></div>' + fat.map(row).join('');
@@ -285,15 +287,20 @@ function paintDeals() {
     const near = far.slice().sort((a, b) => a.buy - b.buy)[0];
     const start = S.scanned < S.total * .3;
     h = `<div class="empty"><h2>${start ? 'Ищу, что тебе по карману' : 'Пока ничего по карману'}</h2>
-      <p>На закупку сейчас ${rub(S.spendable)}, лоты ищу с прибылью от ${rub(S.minProfitNow)}.</p>
+      <p>На закупку сейчас ${rub(S.spendable)}, лоты ищу с прибылью от ${rub(S.minProfitNow)}. Проверил ${num(S.scanned)} из ${num(S.total)} предметов. ${left}</p>
       ${near ? `<p>Самый близкий вход: ${esc(nameOf(near.id))} за ${rub(near.buy)}, даст ${plus(near.profit)}. До него не хватает ${rub(near.buy - S.spendable)}.</p>` : ''}
       ${start ? '' : '<p>Новые лоты появляются постоянно, я пикну, когда найду.</p>'}</div>` + h;
-  } else if (!all.length) {
+  } else if (!all.length && !small.length) {
     h = (known ? '' : h) + (F.q || F.cat ? `<div class="empty"><h2>По фильтру пусто</h2><p><button class="link" data-act="clear">Сбросить фильтр</button></p></div>`
-      : `<div class="empty"><h2>Ищу выгодные лоты</h2><p>Обхожу аукцион предмет за предметом. Первые находки обычно появляются за пару минут.</p></div>`);
+      : `<div class="empty"><h2>Ищу выгодные лоты</h2><p>Проверил ${num(S.scanned)} из ${num(S.total)} предметов. ${left || 'Первые находки обычно появляются за пару минут.'}</p></div>`);
+  }
+  if (small.length) {
+    const open = showSmall || (!plan.length && !can.length && !fat.length);
+    h += `<div class="group"><h2>Прибыль поменьше</h2><p>Меньше ${rub(S.minProfitNow)} с лота, но в процентах хорошо. Порог можно поменять в настройках.</p></div>` +
+      (open ? small.map(row).join('') : `<div class="more"><button class="btn sec" data-act="small">Показать ${small.length}</button></div>`);
   }
   if (S.blurry) h = blurryHTML() + h;
-  putList(h, fat[0] || plan[0] || can[0] || far[0]);
+  putList(h, fat[0] || plan[0] || can[0] || small[0] || far[0]);
 }
 // Артефакты, которые выгодно купить, заточить и продать.
 function paintSharp(all, known) {
@@ -756,6 +763,7 @@ document.addEventListener('click', e => {
     update: () => act(async () => { updating = true; await post('update', {}); const w = setInterval(async () => { await refresh(); if (S.update.err) clearInterval(w); }, 500); }),
     cash: () => cashIn.focus(),
     far: () => { showFar = true; paintDeals(); },
+    small: () => { showSmall = true; paintDeals(); },
     clear: () => { F.q = F.cat = ''; main.dataset.v = ''; paintDeals(); },
     close: () => { sel = null; paintDeals(); },
     copy: () => copyName(d.id),

@@ -60,7 +60,7 @@ func (m *testMarket) drop(id string, l Lot) {
 
 func scanNow(t *testing.T, a *App, id string) {
 	t.Helper()
-	if err := a.scan(context.Background(), a.st[id], a.gen); err != nil {
+	if err := a.scan(context.Background(), a.st[id], a.gen, false); err != nil {
 		t.Fatal(err)
 	}
 }

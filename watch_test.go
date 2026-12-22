@@ -119,7 +119,7 @@ func TestPriceRise(t *testing.T) {
 	}
 	a.cfg.Paused = false
 	s.scanned = time.Time{}
-	if n := a.next(); n == nil || n.id != id {
+	if n, _ := a.next(false); n == nil || n.id != id {
 		t.Fatal("купленное не проверяется")
 	}
 	s.busy, s.scanned = false, now

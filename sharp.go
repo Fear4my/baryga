@@ -59,7 +59,7 @@ func fetchDeep(ctx context.Context, m Market, id string, jump bool) ([]Sale, flo
 		return fetchSales(ctx, m, id, caseDays, 10)
 	}
 	if !jump {
-		return fetchSales(ctx, m, id, deepDays, 8)
+		return fetchSales(ctx, m, id, deepDays, 6)
 	}
 	var all []Sale
 	now := time.Now()

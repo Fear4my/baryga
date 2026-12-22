@@ -37,6 +37,8 @@ type stateView struct {
 	MinP    int64          `json:"minProfitNow"`
 	Spend   int64          `json:"spendable"`
 	Deals   []Deal         `json:"deals"`
+	Small   []Deal         `json:"small"` // выгодно в процентах, но рублей меньше, чем просили
+	Left    float64        `json:"left"`  // сколько минут до конца первого круга, 0 если он закончен
 	Sharps  []Deal         `json:"sharps"`
 	FarmUp  []farmTip      `json:"farmUp"`
 	FarmAll []farmPrice    `json:"farmAll"`
@@ -103,7 +105,7 @@ func (a *App) view() stateView {
 	w := a.wallet()
 	v := stateView{App: appVersion, Version: a.version, Demo: a.market.Demo(), NetErr: a.netErr, HookErr: a.hookErr,
 		LastID: a.lastID, LastAt: a.lastAt.UnixMilli(), Fresh: a.fresh, Fats: a.fats, FatP: a.fatProfit(), MinP: a.minProfit(),
-		Spend: a.spendable(), Now: now.UnixMilli(), Update: a.up.view(), Deals: []Deal{}, Sharps: []Deal{}, FarmUp: a.farmNews(now), FarmAll: a.farmPrices(farmList), Stash: a.farmPrices(stashList), Cases: a.caseViews(now), Arts: a.artViews(), ArtWait: a.artsLeft(), NoCase: append([]string{}, caseMissing...), Favs: []favView{}, Alerts: append([]alert{}, a.alerts...), Blurry: a.blurryAt, BadLots: a.blurryLots}
+		Spend: a.spendable(), Now: now.UnixMilli(), Update: a.up.view(), Deals: []Deal{}, Small: []Deal{}, Sharps: []Deal{}, FarmUp: a.farmNews(now), FarmAll: a.farmPrices(farmList), Stash: a.farmPrices(stashList), Cases: a.caseViews(now), Arts: a.artViews(), ArtWait: a.artsLeft(), NoCase: append([]string{}, caseMissing...), Favs: []favView{}, Alerts: append([]alert{}, a.alerts...), Blurry: a.blurryAt, BadLots: a.blurryLots}
 	switch {
 	case errors.Is(a.fatal, errKey):
 		v.Problem = "key"
@@ -126,7 +128,14 @@ func (a *App) view() stateView {
 			v.Scanned++
 		}
 		for _, d := range s.deals {
-			if a.hidden[d.Key] || d.Ends-now.UnixMilli() < 60000 || !a.wanted(d) {
+			if a.hidden[d.Key] || d.Ends-now.UnixMilli() < 60000 || !a.chosen(d) {
+				continue
+			}
+			if !a.passes(d) {
+				if d.Percent >= a.cfg.MinPercent && d.Profit > 0 && (!w.Known || d.Buy <= v.Spend) {
+					d.Afford = true
+					v.Small = append(v.Small, d)
+				}
 				continue
 			}
 			d.Afford = !w.Known || d.Buy <= v.Spend
@@ -139,6 +148,11 @@ func (a *App) view() stateView {
 				v.Sharps = append(v.Sharps, d)
 			}
 		}
+	}
+	sort.SliceStable(v.Small, func(i, j int) bool { return v.Small[i].Profit > v.Small[j].Profit })
+	v.Small = v.Small[:min(len(v.Small), 60)]
+	if done := v.Scanned - a.knew; done >= 15 && v.Scanned < v.Total {
+		v.Left = now.Sub(a.started).Minutes() / float64(done) * float64(v.Total-v.Scanned)
 	}
 	if w.Known {
 		var can []int

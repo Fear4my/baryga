@@ -72,10 +72,11 @@ const (
 	overRows = 6
 )
 
-// buyable это лоты по карману: сначала жирные, потом лучшие из остальных.
+// buyable это лоты по карману: сначала жирные, потом лучшие из остальных, а в
+// конце те, где прибыль меньше, чем просили.
 func (m *overlayModel) buyable() []Deal {
 	var fat, rest []Deal
-	list := m.st.Deals
+	list := slices.Concat(m.st.Deals, m.st.Small)
 	if m.tab == tabSharp {
 		list = m.st.Sharps
 	}
