@@ -135,6 +135,7 @@ func (a *App) restart() {
 		a.market = newDemo(time.Now().UnixNano())
 	}
 	a.fatal, a.netErr, a.hookErr = nil, "", ""
+	a.learn()
 	a.st, a.order = map[string]*itemState{}, nil
 	a.hidden, a.notified, a.alerted = map[string]bool{}, map[string]time.Time{}, map[string]int64{}
 	a.itemTTL, a.notes = map[string]*itemPage{}, nil

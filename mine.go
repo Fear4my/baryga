@@ -27,6 +27,7 @@ type myLot struct {
 	price  int64
 	ends   int64 // 0 значит «время не разобрал»
 	exact  bool  // лот нашёлся на аукционе, всё известно точно
+	pic    string
 }
 
 // pair раздаёт пары так, чтобы ближние достались друг другу. Стоимость
@@ -177,13 +178,13 @@ func matchLots(rows []pdaLot, offers []offer, at time.Time) ([]myLot, time.Durat
 		}
 		if j >= 0 {
 			l := offers[j].l
-			out = append(out, myLot{offers[j].id, l.V, int(l.Amount), l.Buyout, int64(l.End), true})
+			out = append(out, myLot{offers[j].id, l.V, int(l.Amount), l.Buyout, int64(l.End), true, ""})
 			continue
 		}
 		if r.Amount == 0 {
 			continue // ни на экране не разобрал, ни на аукционе не нашёл
 		}
-		m := myLot{id: r.IDs[0], v: Variant{Q: -1, P: int16(r.Plus)}, amount: r.Amount, price: r.Price}
+		m := myLot{id: r.IDs[0], v: Variant{Q: -1, P: int16(r.Plus)}, amount: r.Amount, price: r.Price, pic: r.Pic}
 		for _, id := range r.IDs {
 			// Одно название бывает у разных предметов, тогда помогает цвет.
 			if rankName(id, -1) == rankOrder[r.Rank] && catOf(id) != "art" {
@@ -267,7 +268,7 @@ func (a *App) seeLots(ctx context.Context, page pdaPage, at time.Time) (all, fre
 	now := map[string]stand{}
 	sales := map[string][]Sale{}
 	for id, price := range top {
-		if part && uneven(id) {
+		if unknown(id) || (part && uneven(id)) {
 			continue
 		}
 		lots, total, e := fetchLots(ctx, m, id, 1, price)
@@ -338,6 +339,10 @@ func (a *App) seeLots(ctx context.Context, page pdaPage, at time.Time) (all, fre
 	})
 	put := func(p *Purchase, l myLot) {
 		p.List, p.Gone = l.price, 0
+		if l.pic != "" {
+			p.Pic = l.pic
+			keepPicture(p.ID, p.Pic)
+		}
 		if l.ends > 0 && (l.exact || !p.Exact) {
 			p.Ends, p.Exact = l.ends, l.exact
 		}
@@ -362,6 +367,9 @@ func (a *App) seeLots(ctx context.Context, page pdaPage, at time.Time) (all, fre
 	for _, l := range mine {
 		a.track(l.id)
 		s := a.st[l.id]
+		if s == nil {
+			continue
+		}
 		if x, ok := now[l.id]; ok {
 			s.lots, s.total = x.lots, x.total
 		}

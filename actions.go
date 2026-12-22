@@ -357,6 +357,9 @@ func (a *App) ban(id string, on bool) error {
 
 // track добавляет предмет в обход, если его там ещё нет, и просит проверить его пораньше.
 func (a *App) track(id string) {
+	if itemByID[id] == nil {
+		return // такой вещи в базе нет, и спросить о ней аукцион нельзя
+	}
 	if m, ok := a.market.(*demoMarket); ok {
 		m.ensure(id)
 	}

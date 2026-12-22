@@ -201,7 +201,7 @@ func nameOf(id string) string {
 	if it := itemByID[id]; it != nil {
 		return it.Name
 	}
-	return id
+	return strings.TrimPrefix(id, newID)
 }
 
 func upFirst(s string) string {
@@ -405,6 +405,8 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 				sub += ", "
 			}
 			switch {
+			case p.List > 0 && unknown(p.ID):
+				sub, col = "нет в базе, цену не знаю", t.dim
 			case p.List > 0 && p.Cheaper > 0:
 				sub = "дешевле тебя " + itoa(int64(p.Cheaper)) + ", от " + short(p.Best*int64(p.Amount))
 				col = t.bad

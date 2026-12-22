@@ -57,13 +57,14 @@ const when = t => new Date(t).toLocaleString('ru', { day: 'numeric', month: 'sho
 const variant = (q, p) => [q > 0 || (q === 0 && p >= 0) ? QUAL[q] : '', p > 0 ? '+' + p : ''].filter(Boolean).join(' ');
 const POINTED = ['art', 'weapon', 'armor']; // бывают заточенными
 const brief = v => v >= 1e6 ? dec(v / 1e6, 2) + nb + 'млн' : v >= 1e4 ? num(Math.round(v / 1e3)) + nb + 'тыс.' : num(v);
-const nameOf = id => byId[id] ? byId[id].n : id;
+const isNew = id => id[0] === '?'; // вещь уже есть в игре, а в официальной базе ещё нет
+const nameOf = id => byId[id] ? byId[id].n : isNew(id) ? id.slice(1) : id;
 const rankName = (id, q) => { const it = byId[id] || {}; return (it.c === 'art' && q >= 0 ? QRANK[q] : it.r) || 'default'; };
 const rankNo = d => RORD.indexOf(rankName(d.id, d.q));
 const rankChips = (k, on, label) => `<div class="rks" role="group" aria-label="${label}">${RORD.map(r => `<button class="rk rk-${r}" data-rank="${k}:${r}" aria-pressed="${on.includes(r)}">${RANKS[r]}</button>`).join('')}</div>`;
 function slot(id, q) {
-  const it = byId[id] || {};
-  return `<span class="slot rk-${esc(rankName(id, q))}">${it.i ? `<img src="/icons/${esc(id)}.webp" alt="" loading="lazy">` : ''}</span>`;
+  const it = byId[id] || {}, shot = isNew(id) && [...S.wallet.hold, ...S.wallet.sold].find(p => p.id === id && p.pic);
+  return `<span class="slot rk-${esc(rankName(id, q))}">${it.i ? `<img src="/icons/${esc(id)}.webp" alt="" loading="lazy">` : shot ? `<img src="data:image/png;base64,${esc(shot.pic)}" alt="">` : ''}</span>`;
 }
 const subOf = d => [byId[d.id] && byId[d.id].c === 'art' || d.p > 0 ? variant(d.q, d.p) : '', d.to ? `точить до${nb}+${d.to}` : '', d.amount > 1 ? num(d.amount) + nb + 'шт.' : ''].filter(Boolean).join(', ');
 
@@ -494,6 +495,7 @@ const leftOf = p => {
 const costHTML = p => p.noCost ? `<input class="in" data-cost="${p.n}" aria-label="За сколько купил" placeholder="сколько?">` : p.buy ? rub(p.buy) : '<span class="dim">сам добыл</span>';
 // Что происходит с лотом, одной строкой.
 function lotState(p) {
+  if (isNew(p.id)) return '<div class="sub">Этой вещи ещё нет в официальной базе, поэтому за ценой не слежу. Продашь, отметь сам.</div>';
   if (p.gone) return '<div class="hit">Пропал с аукциона, проверяю, купили ли</div>';
   if (p.told) return '<div class="hit">Цена взлетела, можно переставить дороже</div>';
   if (p.cheaper) return `<div class="down">Дешевле твоего: ${num(p.cheaper)}, самый дешёвый за ${rub(p.best * p.amount)}</div>`;
@@ -501,20 +503,20 @@ function lotState(p) {
 }
 function stockHTML() {
   const w = S.wallet, eye = S.config.hasOverlay && S.config.overlay && S.config.readMoney && !S.demo;
-  const who = (p, sub, more) => `<div class="who">${slot(p.id, p.q)}<div><button class="name" data-act="open">${esc(nameOf(p.id))}</button><div class="sub">${sub.filter(Boolean).join(', ')}</div>${more}</div></div>`;
+  const who = (p, sub, more) => `<div class="who">${slot(p.id, p.q)}<div>${isNew(p.id) ? `<span class="name">${esc(nameOf(p.id))}</span>` : `<button class="name" data-act="open">${esc(nameOf(p.id))}</button>`}<div class="sub">${sub.filter(Boolean).join(', ')}</div>${more}</div></div>`;
   const lots = w.hold.filter(p => p.list), rest = w.hold.filter(p => !p.list);
   const onsale = lots.map(p => {
     const total = p.nowUnit * p.amount, gain = p.nowNet - p.buy;
     return `<tr data-n="${p.n}"><td>${who(p, [subOf(p), leftOf(p)], lotState(p))}</td>
       <td>${costHTML(p)}</td><td><b>${rub(p.list)}</b>${p.amount > 1 ? `<div class="sub dim">по ${rub(p.list / p.amount)}</div>` : ''}</td>
-      <td>${p.checked && total ? rub(total) : `<span class="dim">${p.checked ? 'мало продаж' : 'узнаю…'}</span>`}</td>
+      <td>${p.checked && total ? rub(total) : `<span class="dim">${isNew(p.id) ? 'не знаю' : p.checked ? 'мало продаж' : 'узнаю…'}</span>`}</td>
       <td class="${p.noCost ? '' : gain >= 0 ? 'up' : 'down'}">${p.noCost ? `придёт ${rub(p.nowNet)}` : plus(gain)}</td>
       <td class="acts"><button class="btn sec" data-act="soldlot">Продал</button><button class="link" data-act="unlist">Снял с аукциона</button></td></tr>`;
   }).join('');
   const hold = rest.map(p => {
     const total = p.nowUnit * p.amount, gain = p.nowNet - p.buy;
     return `<tr data-n="${p.n}"><td>${who(p, [subOf(p), p.noCost ? '' : 'куплено ' + when(p.bought)], p.told ? '<div class="hit">' + (p.goal ? 'Дошло до твоей цены' : 'Цена взлетела, пора продавать') + '</div>' : '')}</td>
-      <td>${costHTML(p)}</td><td><b>${total ? rub(total) : '<span class="dim">узнаю…</span>'}</b>${p.amount > 1 && total ? `<div class="sub dim">по ${rub(p.nowUnit)}</div>` : ''}</td><td class="${p.noCost ? '' : gain >= 0 ? 'up' : 'down'}">${!total ? '' : p.noCost ? `придёт ${rub(p.nowNet)}` : plus(gain)}</td>
+      <td>${costHTML(p)}</td><td><b>${total ? rub(total) : `<span class="dim">${isNew(p.id) ? 'не знаю' : 'узнаю…'}</span>`}</b>${p.amount > 1 && total ? `<div class="sub dim">по ${rub(p.nowUnit)}</div>` : ''}</td><td class="${p.noCost ? '' : gain >= 0 ? 'up' : 'down'}">${!total ? '' : p.noCost ? `придёт ${rub(p.nowNet)}` : plus(gain)}</td>
       <td><input class="in" data-goal aria-label="Сообщить, когда цена дойдёт до" placeholder="${p.tellAt ? num(p.tellAt) : 'решу сам'}" value="${p.goal ? num(p.goal) : ''}"></td>
       <td><form class="sellf" data-sell="${p.n}"><input class="in" aria-label="За сколько продал" value="${total ? num(total) : ''}"><button class="btn">Продал</button></form></td>
       <td><button class="link" data-act="unbuy">Отменить</button></td></tr>`;
@@ -584,7 +586,7 @@ function setupHTML() {
     ${c.overlay ? `<div class="f"><label for="ok">Клавиша</label><select class="in" id="ok" data-ok>${c.overlayKeys.map(k => `<option${k === c.overlayKey ? ' selected' : ''}>${k}</option>`).join('')}</select></div>${c.overlayErr ? `<p class="err">${esc(c.overlayErr)}</p>` : ''}
     ${c.overlay ? `<div class="f"><label for="oz">Размер окошка</label><select class="in" id="oz" data-oz>${[...new Set([60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200, c.overlayZoom])].sort((a, b) => a - b).map(z => `<option value="${z}"${z === c.overlayZoom ? ' selected' : ''}>${z}%</option>`).join('')}</select><span class="dim">или кнопки − и + на самом окошке</span></div>` : ''}
     ${S.blurry ? blurryHTML() : ''}
-    ${c.overlay ? tick('readMoney', c.readMoney, 'Смотреть на экран игры: сколько у меня денег и какие лоты стоят') + (c.readMoney ? `<p class="dim">Первый раз открой в игре инвентарь и нажми ${esc(c.overlayKey)}, чтобы я запомнил место. Дальше баланс обновляется сам, стоит заглянуть в инвентарь. А «Мои лоты» открой в планшете и нажми ту же клавишу, они появятся в «Покупках». Я смотрю только на картинку экрана: снимки не сохраняю и никуда не отправляю.</p>` : '') : ''}
+    ${c.overlay ? tick('readMoney', c.readMoney, 'Смотреть на экран игры: сколько у меня денег и какие лоты стоят') + (c.readMoney ? `<p class="dim">Первый раз открой в игре инвентарь и нажми ${esc(c.overlayKey)}, чтобы я запомнил место. Дальше баланс обновляется сам, стоит заглянуть в инвентарь. А «Мои лоты» открой в планшете и нажми ту же клавишу, они появятся в «Покупках». Я смотрю только на картинку экрана: снимки не сохраняю и никуда не отправляю. Если вещи ещё нет в базе, запоминаю её маленькую картинку, чтобы ты её узнал.</p>` : '') : ''}
     <p class="dim">Игра должна идти в окне без рамок. Окошко можно перетащить за шапку, клик по лоту копирует его название. В саму игру программа не лезет.</p>` : ''}</div></div>` : ''}
   <div class="set"><h2>Как работать</h2><div class="body">
     ${tick('copy', c.copy, 'Копировать название, когда нажимаю на лот')}

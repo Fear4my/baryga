@@ -165,6 +165,12 @@ func (c *canvas) icon(x, y, size float64, id string) {
 			}
 			f.Close()
 		}
+		newPicMu.Lock()
+		if src := newPics[id]; src != nil {
+			img = image.NewRGBA(image.Rect(0, 0, px, px))
+			draw.CatmullRom.Scale(img, img.Rect, src, src.Bounds(), draw.Over, nil)
+		}
+		newPicMu.Unlock()
 		faceMu.Lock()
 		if len(iconCache) > 80 {
 			iconCache = map[string]*image.RGBA{}

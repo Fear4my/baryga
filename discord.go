@@ -50,10 +50,7 @@ func money(n int64) string {
 }
 
 func fullName(id string, v Variant, amount int) string {
-	name := id
-	if it := itemByID[id]; it != nil {
-		name = it.Name
-	}
+	name := nameOf(id)
 	if l := v.label(); l != "" {
 		name += ", " + l
 	}

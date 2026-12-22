@@ -44,11 +44,53 @@ func TestReadLots(t *testing.T) {
 	if l := page.Lots[1]; nameOf(l.IDs[0]) != "Харя" || l.Plus != 15 || l.Rank != 3 || l.Price != 4000000 || l.Amount != 1 || l.Left != at(47, 56, 15) {
 		t.Errorf("заточенный: %+v", l)
 	}
+	// Длинное название обрезано точками, а лот под курсором светлее и вдвое выше.
+	page, _ = readLots(openPicture(t, "testdata/lots3.png"))
+	if page.Rows != 8 || len(page.Lots) != 8 {
+		t.Fatal(page.Rows, len(page.Lots))
+	}
+	if l := page.Lots[0]; nameOf(l.IDs[0]) != "Подсумок с аптечками проводника" || l.Price != 10000 || l.Left != at(47, 52, 12) {
+		t.Errorf("обрезанное название: %+v", l)
+	}
+	if l := page.Lots[3]; nameOf(l.IDs[0]) != "Цветущий рыжий папоротник" || l.Amount != 10 || l.Price != 95000 {
+		t.Errorf("лот под курсором: %+v", l)
+	}
+	page, _ = readLots(openPicture(t, "testdata/lots4.png"))
+	if page.Rows != 10 || len(page.Lots) != 10 || nameOf(page.Lots[7].IDs[0]) != "Морозец" || page.Lots[7].Amount != 1 || page.Lots[8].Amount != 50 {
+		t.Fatal(page.Rows, page.Lots)
+	}
 	if _, ok := readLots(openPicture(t, "testdata/line.png")); ok {
 		t.Error("лоты нашлись в инвентаре")
 	}
 	if _, ok := readLots(image.NewRGBA(image.Rect(0, 0, 640, 360))); ok {
 		t.Error("лоты нашлись на пустом экране")
+	}
+}
+
+// Вещи, которых в базе нет, читаем по буквам.
+func TestSpell(t *testing.T) {
+	green := color.RGBA{124, 238, 124, 255}
+	for _, k := range []float64{1, 1440. / 1080} {
+		page, _ := readLots(fakePDA([]fakeLot{{"Кейс Ёлочки", green, 90000, "5 ч 1 мин 2 с"}, {"Ящик рыб", green, 7000, "31 с"}, {"Реагенты", green, 50000, "7 ч 5 мин 0 с"}}, k, 5))
+		if len(page.Lots) != 3 {
+			t.Fatal(k, page.Rows, len(page.Lots))
+		}
+		for i, want := range []string{"?Кейс Ёлочки", "?Ящик рыб", byName(t, "Реагенты")} {
+			if l := page.Lots[i]; l.IDs[0] != want || (l.Pic != "") != unknown(want) || l.Left == 0 {
+				t.Errorf("масштаб %.2f: ждал %s, прочитал %+v", k, want, l.IDs)
+			}
+		}
+	}
+	// На настоящем экране буквы те же.
+	f := loadTahoma()[0]
+	img := openPicture(t, "testdata/lots4.png")
+	x0, tops, k := findRows(img)
+	for i, want := range map[int]string{0: "Реагенты", 1: "Харя | +15", 2: "Подсумок с аптечками провод...", 7: "Морозец", 8: "Текстолит"} {
+		px, py := x0+int(k), tops[i]+1
+		p, _ := take(img, px, py, x0+int(215*k), tops[i]+int(18.5*k), ownGreen)
+		if s, bad := f.spell(p, float64(x0-px)+pdaNameX*k, float64(tops[i]-py)+pdaNameY*k, pdaEm*k); s != want || bad > .05 {
+			t.Errorf("прочитал %q вместо %q, %.3f", s, want, bad)
+		}
 	}
 }
 
@@ -132,6 +174,9 @@ func TestReadLotsAnySize(t *testing.T) {
 				name := nameOf(l.IDs[0])
 				if l.Plus > 0 {
 					name += " | +" + itoa(int64(l.Plus))
+				}
+				if cut, long := strings.CutSuffix(lots[j].name, "..."); long && strings.HasPrefix(name, cut) {
+					name = lots[j].name // игра такое обрезает
 				}
 				if name != lots[j].name || inks[l.Rank] != lots[j].ink || l.Left != parseLeft(lots[j].left) {
 					t.Errorf("масштаб %.2f: на экране %+v, прочитал %s %+v", k, lots[j], name, l)

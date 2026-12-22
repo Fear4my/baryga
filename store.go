@@ -63,6 +63,8 @@ type Purchase struct {
 	Gone   int64 `json:"gone"`   // когда заметили, что пропал
 	Auto   bool  `json:"auto"`   // продажу Барыч увидел сам
 	Cashed bool  `json:"cashed"` // деньги за неё прибавлены к балансу
+
+	Pic string `json:"pic,omitempty"` // картинка с экрана, если вещи ещё нет в базе
 }
 
 // threshold это цена за весь лот, на которой пора дать знать: своя, если её

@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -53,6 +54,9 @@ const (
 )
 
 // ---------- буквы ----------
+
+// Название шире этого игра обрезает. В долях размера букв.
+const pdaNameMax, pdaNameSlack = 15.4, .45
 
 const glyphEm = 96 // в таком размере храним каждую букву
 
@@ -360,7 +364,8 @@ type pdaLot struct {
 	IDs    []string // чаще всего один; одинаковые названия различаем потом
 	Rank   int      // цвет названия, номер в rankOrder
 	Plus   int
-	Amount int // 0, если не разобрали
+	Amount int    // 0, если не разобрали
+	Pic    string // картинка вещи, если её нет в базе
 	Price  int64
 	Left   time.Duration // 0, если не разобрали
 }
@@ -378,11 +383,25 @@ const (
 	sureLetterInk = 2   // на сколько точек следующее по похожести название должно быть хуже
 )
 
-var ownGreen = colorF{20, 36, 21} // так в игре подсвечены твои лоты
+var (
+	ownGreen = colorF{20, 36, 21} // так в игре подсвечены твои лоты
+	ownHover = colorF{30, 45, 30} // а так лот, на который наведён курсор
+)
 
 func isGreen(img *image.RGBA, x, y int) bool {
-	c := pixel(img, x, y)
-	return math.Abs(c[0]-ownGreen[0]) <= 5 && math.Abs(c[1]-ownGreen[1]) <= 5 && math.Abs(c[2]-ownGreen[2]) <= 5
+	return near(pixel(img, x, y), ownGreen) || near(pixel(img, x, y), ownHover)
+}
+
+func near(c, to colorF) bool {
+	return math.Abs(c[0]-to[0]) <= 4 && math.Abs(c[1]-to[1]) <= 4 && math.Abs(c[2]-to[2]) <= 4
+}
+
+// rowColor это фон лота: у того, что под курсором, он светлее.
+func rowColor(img *image.RGBA, x0, top, k float64) colorF {
+	if near(pixel(img, int(x0+(pdaWide-5)*k), int(top+pdaRow/2*k)), ownHover) {
+		return ownHover
+	}
+	return ownGreen
 }
 
 // findRows ищет зелёные полосы лотов: левый край, верх каждой и масштаб.
@@ -412,38 +431,46 @@ func findRows(img *image.RGBA) (x0 int, tops []int, scale float64) {
 	if len(runs) == 0 {
 		return
 	}
-	// Полная ширина встречается чаще всего: в каждой полосе есть строчки без текста.
+	// Какая полоска показывает полную ширину лота, видно по высоте: подходит та,
+	// при которой находится больше всего лотов.
 	count := map[[2]int]int{}
-	var edge [2]int
 	for _, r := range runs {
-		k := [2]int{r.a, r.b}
-		if count[k]++; count[k] > count[edge] || count[k] == count[edge] && k[1]-k[0] > edge[1]-edge[0] {
-			edge = k
-		}
+		count[[2]int{r.a, r.b}]++
 	}
+	best := [2]int{}
 	for k, n := range count {
-		if k[1]-k[0] > edge[1]-edge[0] && n >= 3 {
-			edge = k
+		if n < 3 {
+			continue
+		}
+		sc := float64(k[1]-k[0]) / pdaWide
+		if sc < .5 || sc > 4 {
+			continue
+		}
+		t := rowTops(img, k[1], sc)
+		if len(t) > len(tops) || (len(t) == len(tops) && len(t) > 0 && k[1]-k[0] > best[1]-best[0]) {
+			tops, best, x0, scale = t, k, k[0], sc
 		}
 	}
-	x0 = edge[0]
-	scale = float64(edge[1]-edge[0]) / pdaWide
-	if scale < .5 || scale > 4 {
-		return x0, nil, scale
-	}
-	// У правого края текста нет, поэтому там видно, где кончается один лот и начинается другой.
-	x, tall := edge[1]-max(int(4*scale), 2), 0
+	return
+}
+
+// rowTops ищет верх каждого лота. У правого края текста нет, поэтому там видно,
+// где кончается один лот и начинается другой.
+func rowTops(img *image.RGBA, right int, scale float64) (tops []int) {
+	H := img.Rect.Dy()
+	x, tall := right-max(int(4*scale), 2), 0
 	for y := 0; y <= H; y++ {
 		if y < H && isGreen(img, x, y) {
 			tall++
 			continue
 		}
-		if t := float64(tall); t > (pdaRow-3)*scale && t < pdaRow*scale+1 {
+		// Нажатый лот вдвое выше: под ним открыта кнопка «Отменить лот».
+		if t := float64(tall); (t > (pdaRow-3)*scale && t < pdaRow*scale+1) || (t > (2*pdaRow-3)*scale && t < 2*pdaRow*scale+1) {
 			tops = append(tops, y-tall)
 		}
 		tall = 0
 	}
-	return x0, tops, scale
+	return
 }
 
 // readLots читает с картинки экрана все твои лоты, которые видно.
@@ -462,7 +489,7 @@ func readLots(img *image.RGBA) (pdaPage, bool) {
 	for _, f := range loadTahoma() {
 		for _, top := range tops[:min(len(tops), 3)] {
 			px, py := x0+int(k), top+int(19*k)
-			p, _ := take(img, px, py, x0+int(60*k), top+int(36*k), ownGreen)
+			p, _ := take(img, px, py, x0+int(60*k), top+int(36*k), rowColor(img, float64(x0), float64(top), k))
 			if e := f.miss(p, "Осталось", float64(x0-px)+pdaNameX*k, float64(top-py)+pdaTimeY*k, pdaEm*k, 0, int(54*k)); e < low {
 				low, t = e, f
 			}
@@ -483,18 +510,25 @@ func readLots(img *image.RGBA) (pdaPage, bool) {
 
 func (t *textFont) readRow(img *image.RGBA, names []pdaName, x0, top, k float64) (pdaLot, bool) {
 	var l pdaLot
+	bg := rowColor(img, x0, top, k)
 	cut := func(a, b, c, d float64) (patch, colorF, float64, float64) {
 		px, py := int(x0+a*k), int(top+b*k)
-		p, ink := take(img, px, py, int(x0+c*k), int(top+d*k), ownGreen)
+		p, ink := take(img, px, py, int(x0+c*k), int(top+d*k), bg)
 		return p, ink, x0 - float64(px), top - float64(py)
 	}
 	// Название
 	p, ink, ox, oy := cut(1, 1, 215, 18.5)
 	n, dx, dy, ok := t.knownName(p, names, ox+pdaNameX*k, oy+pdaNameY*k, pdaEm*k)
-	if !ok {
+	l.Rank = rankByColor(ink)
+	if ok {
+		l.IDs, l.Plus = n.ids, n.plus
+	} else if s := t.knownSpelling(p, ox+pdaNameX*k, oy+pdaNameY*k); s != "" {
+		// Такой вещи в базе ещё нет, поэтому запоминаем, как она выглядит.
+		l.IDs = []string{newID + s}
+		l.Pic = cutPicture(img, image.Rect(int(x0-pdaIcon*k)+1, int(top)+1, int(x0)-1, int(top+(pdaRow-2)*k)))
+	} else {
 		return l, false
 	}
-	l.IDs, l.Plus, l.Rank = n.ids, n.plus, rankByColor(ink)
 	// Цена
 	p, _, ox, oy = cut(325, 4, 445, 33)
 	best := math.Inf(1)
@@ -530,7 +564,10 @@ func (t *textFont) readRow(img *image.RGBA, names []pdaName, x0, top, k float64)
 	if best > sureText {
 		l.Left = 0 // мешает курсор или ещё что-то; лот найдём по цене
 	}
-	l.Amount = t.readAmount(img, x0, top, k)
+	l.Amount = 1
+	if !uneven(l.IDs[0]) { // артефакты, оружие и броня пачками не бывают
+		l.Amount = t.readAmount(img, x0, top, k)
+	}
 	return l, true
 }
 
@@ -669,6 +706,33 @@ func (t *textFont) names() []pdaName {
 		at[s] = len(out)
 		out = append(out, pdaName{s, []string{id}, plus, t.width(s)})
 	}
+	// Длинное название игра обрезает и ставит три точки. Где именно, известно с
+	// точностью до буквы, поэтому пробуем оба места.
+	whole := add
+	add = func(s, id string, plus int) {
+		if w := t.width(s); w <= pdaNameMax {
+			whole(s, id, plus)
+			if w <= pdaNameMax-pdaNameSlack {
+				return
+			}
+		}
+		r, was := []rune(s), ""
+		for _, most := range []float64{pdaNameMax - pdaNameSlack, pdaNameMax} {
+			if t.width(s) <= most {
+				continue
+			}
+			n := len(r)
+			for n > 0 && t.width(string(r[:n]))+t.width("...") > most {
+				n--
+			}
+			if cut := string(r[:n]) + "..."; cut != was {
+				was = cut
+				if i, ok := at[cut]; !ok || !slices.Contains(out[i].ids, id) {
+					whole(cut, id, 0)
+				}
+			}
+		}
+	}
 	for _, it := range items {
 		add(it.Name, it.ID, 0)
 		if it.Cat == "art" || it.Cat == "weapon" || it.Cat == "armor" {
@@ -688,31 +752,59 @@ type nameSeen struct {
 	n      pdaName
 	dx, dy float64
 	ok     bool
+	spelt  string // прочитано по буквам: в базе такого нет
 }
 
 var seenNames = map[uint64]nameSeen{}
 
-func (t *textFont) knownName(p patch, names []pdaName, x, base, em float64) (pdaName, float64, float64, bool) {
+func patchKey(p patch, x, base float64) uint64 {
 	h := fnv.New64a()
 	b := make([]byte, len(p.p), len(p.p)+4)
 	for i, v := range p.p {
 		b[i] = byte(v * 31)
 	}
 	h.Write(append(b, byte(p.w), byte(p.h), byte(x*50), byte(base*50)))
-	key := h.Sum64()
+	return h.Sum64()
+}
+
+func remember(key uint64, s nameSeen) {
 	namesMu.Lock()
-	s, was := seenNames[key]
+	if len(seenNames) > 500 {
+		clear(seenNames)
+	}
+	seenNames[key] = s
 	namesMu.Unlock()
+}
+
+func recall(key uint64) (nameSeen, bool) {
+	namesMu.Lock()
+	defer namesMu.Unlock()
+	s, ok := seenNames[key]
+	return s, ok
+}
+
+func (t *textFont) knownName(p patch, names []pdaName, x, base, em float64) (pdaName, float64, float64, bool) {
+	key := patchKey(p, x, base)
+	s, was := recall(key)
 	if !was {
 		s.n, s.dx, s.dy, s.ok = t.findName(p, names, x, base, em)
-		namesMu.Lock()
-		if len(seenNames) > 500 {
-			clear(seenNames)
+		if !s.ok {
+			// Может, часть названия закрыл курсор: прочтём по буквам и поищем похожее.
+			if text, bad := t.spell(p, x, base, em); bad <= .3 {
+				if s.n, s.ok = closest(text, names); !s.ok && bad <= .12 {
+					s.spelt = text
+				}
+			}
 		}
-		seenNames[key] = s
-		namesMu.Unlock()
+		remember(key, s)
 	}
 	return s.n, s.dx, s.dy, s.ok
+}
+
+// knownSpelling это название, прочитанное по буквам, или пустая строка.
+func (t *textFont) knownSpelling(p patch, x, base float64) string {
+	s, _ := recall(patchKey(p, x, base))
+	return s.spelt
 }
 
 // findName ищет, какое название написано, и насколько строка сдвинута от ожидаемого места.

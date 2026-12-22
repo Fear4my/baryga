@@ -289,3 +289,27 @@ func TestPages(t *testing.T) {
 		t.Error("записал", n, "разных", len(ends))
 	}
 }
+
+// Вещи нет в базе: лот всё равно виден, а когда она в базе появится, он к ней привяжется.
+func TestUnknownLot(t *testing.T) {
+	a, _ := lotsApp(t)
+	page := pdaPage{Rows: 1, Lots: []pdaLot{{IDs: []string{"?Кейс Ёлочки"}, Amount: 1, Price: 90000, Left: 5 * time.Hour, Pic: "AAAA"}}}
+	at := time.Now()
+	for i := 0; i < 2; i++ {
+		if all, fresh, err := a.seeLots(context.Background(), page, at); all != 1 || fresh != 1-i || err != nil {
+			t.Fatal(all, fresh, err)
+		}
+	}
+	if len(a.unseen(page.Lots, at)) != 0 || a.st["?Кейс Ёлочки"] != nil {
+		t.Error("новая вещь")
+	}
+	v := a.view()
+	if h := v.Wallet.Hold; len(h) != 1 || h[0].Pic != "AAAA" || h[0].Checked || nameOf(h[0].ID) != "Кейс Ёлочки" {
+		t.Errorf("%+v", h)
+	}
+	a.wallet().Purchases[0].ID = "?Жар-птица"
+	a.learn()
+	if p := a.wallet().Purchases[0]; p.ID != byName(t, "Жар-птица") || p.Pic != "" || p.Q != 0 {
+		t.Errorf("%+v", p)
+	}
+}
