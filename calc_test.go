@@ -401,13 +401,22 @@ func TestOverlayDrawsEveryState(t *testing.T) {
 		d.Key = fmt.Sprint(i)
 		many = append(many, d)
 	}
+	lots := []holding{{Purchase: Purchase{ID: "9nd0", Q: 2, Amount: 1, List: 5000, Ends: 1}, Cheaper: 3, Best: 4000}}
+	farm := []farmPrice{}
+	for i := 0; i < 24; i++ {
+		lots = append(lots, holding{Purchase: Purchase{ID: "y7po", Q: -1, Amount: 50, List: 999999999, NoCost: true}, NowNet: 1 << 30})
+		farm = append(farm, farmPrice{ID: "y7po", Now: 1234567890, Usual: 1000000000, Percent: float64(i)})
+	}
 	for name, m := range map[string]*overlayModel{
-		"пусто":   {st: stateView{}, key: "F8"},
-		"нищий":   {st: stateView{Deals: []Deal{{ID: "нет такого", Buy: 5}}, Wallet: walletView{Known: true}}, key: "F8"},
-		"заточка": {st: stateView{Sharps: []Deal{{Key: "z", ID: "9nd0", Q: 2, Buy: 5, To: 15, Afford: true}}, FarmUp: []farmTip{{Stash: true}}}, key: "Alt+B", tab: tabSharp},
-		"фарм":    {st: stateView{FarmUp: []farmTip{{farmPrice: farmPrice{ID: "gn975", Now: 1234567890, Percent: 120}}}}, key: "Alt+B"},
-		"лоты":    {st: stateView{Deals: many}, key: "Alt+B", sel: "15", copied: true},
-		"продажа": {st: stateView{Wallet: walletView{Hold: []holding{{Purchase: Purchase{ID: "9nd0", Q: 9, P: 5, Amount: 0, Buy: 100}, NowNet: 5}}}}, tab: tabSell, key: "Alt+B"},
+		"много лотов": {st: stateView{Wallet: walletView{Hold: lots}}, tab: tabSell, key: "F8"},
+		"много фарма": {st: stateView{FarmAll: farm, Stash: farm}, tab: tabFarm, key: "Alt+B", skip: 5},
+		"фарма нет":   {tab: tabFarm, key: "Alt+B"},
+		"пусто":       {st: stateView{}, key: "F8"},
+		"нищий":       {st: stateView{Deals: []Deal{{ID: "нет такого", Buy: 5}}, Wallet: walletView{Known: true}}, key: "F8"},
+		"заточка":     {st: stateView{Sharps: []Deal{{Key: "z", ID: "9nd0", Q: 2, Buy: 5, To: 15, Afford: true}}, FarmUp: []farmTip{{Stash: true}}}, key: "Alt+B", tab: tabSharp},
+		"фарм":        {st: stateView{FarmUp: []farmTip{{farmPrice: farmPrice{ID: "gn975", Now: 1234567890, Percent: 120}}}}, key: "Alt+B"},
+		"лоты":        {st: stateView{Deals: many}, key: "Alt+B", sel: "15", copied: true},
+		"продажа":     {st: stateView{Wallet: walletView{Hold: []holding{{Purchase: Purchase{ID: "9nd0", Q: 9, P: 5, Amount: 0, Buy: 100}, NowNet: 5}}}}, tab: tabSell, key: "Alt+B"},
 	} {
 		for _, s := range []float64{1, 1.25, 2} {
 			img, hits := drawOverlay(m, s)
@@ -421,7 +430,19 @@ func TestOverlayDrawsEveryState(t *testing.T) {
 			}
 		}
 	}
-	m := &overlayModel{st: stateView{Deals: many}, key: "Alt+B"}
+	// Двадцать пять лотов в окошко не влезают, но пролистать можно все.
+	m := &overlayModel{st: stateView{Wallet: walletView{Hold: lots}}, tab: tabSell}
+	if drawOverlay(m, 1); m.skip != 0 || m.selling()[0].Cheaper != 3 {
+		t.Error("перебитый лот должен быть сверху")
+	}
+	for i := 0; i < 40; i++ {
+		m.move(1)
+		drawOverlay(m, 1)
+	}
+	if m.skip != 25-overRows-2 {
+		t.Error("пролистал до", m.skip)
+	}
+	m = &overlayModel{st: stateView{Deals: many}, key: "Alt+B"}
 	for i := 0; i < 30; i++ {
 		m.move(1)
 		_, hits := drawOverlay(m, 1)

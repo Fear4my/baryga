@@ -116,7 +116,7 @@ func (a *App) setConfig(set map[string]json.RawMessage) error {
 		}
 	}
 	if m, ok := a.market.(*demoMarket); ok {
-		for _, id := range slices.Concat(c.Farm, stashList) {
+		for _, id := range slices.Concat(farmList, stashList) {
 			m.ensure(id)
 			a.track(id)
 		}
@@ -156,7 +156,7 @@ func (a *App) seeMoney(v int64) bool {
 		return false
 	}
 	if a.blurry != nil {
-		a.blurry, a.blurryAt = nil, 0
+		a.blurry, a.blurryAt, a.blurryLots = nil, 0, 0
 		a.bump()
 	}
 	w := a.wallet()
@@ -274,6 +274,7 @@ func (a *App) sell(n, price int64) (string, error) {
 		p.Net = netOf(price, a.cfg.Fee)
 		if w.Known {
 			w.Balance += p.Net
+			p.Cashed = true
 		}
 		p.Net -= p.Extra // за заточку заплатил раньше, но прибыль считаем с ней
 		w.mark()
@@ -365,10 +366,14 @@ func (a *App) track(id string) {
 	}
 }
 
-func (a *App) setFav(id string, on bool, q int, below, above int64) error {
+func (a *App) setFav(id string, on bool, q, p int, below, above int64) error {
 	if itemByID[id] == nil {
 		return errors.New("Такого предмета нет")
 	}
+	if !uneven(id) {
+		p = -1
+	}
+	p = min(max(p, -1), 15)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	out := a.cfg.Favs[:0:0]
@@ -380,14 +385,14 @@ func (a *App) setFav(id string, on bool, q int, below, above int64) error {
 		}
 		if on {
 			was = true
-			out = append(out, Fav{ID: id, Q: q, Below: max(below, 0), Above: max(above, 0)})
+			out = append(out, Fav{ID: id, Q: q, P: p, Below: max(below, 0), Above: max(above, 0)})
 		}
 	}
 	if on && !was {
 		if len(out) >= 60 {
 			return errors.New("Следить можно за 60 предметами, убери что-нибудь лишнее")
 		}
-		out = append(out, Fav{ID: id, Q: q, Below: max(below, 0), Above: max(above, 0)})
+		out = append(out, Fav{ID: id, Q: q, P: p, Below: max(below, 0), Above: max(above, 0)})
 	}
 	a.cfg.Favs = out
 	delete(a.alerted, id)

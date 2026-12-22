@@ -55,6 +55,8 @@ function left(ms) {
 }
 const when = t => new Date(t).toLocaleString('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const variant = (q, p) => [q > 0 || (q === 0 && p >= 0) ? QUAL[q] : '', p > 0 ? '+' + p : ''].filter(Boolean).join(' ');
+const POINTED = ['art', 'weapon', 'armor']; // бывают заточенными
+const brief = v => v >= 1e6 ? dec(v / 1e6, 2) + nb + 'млн' : v >= 1e4 ? num(Math.round(v / 1e3)) + nb + 'тыс.' : num(v);
 const nameOf = id => byId[id] ? byId[id].n : id;
 const rankName = (id, q) => { const it = byId[id] || {}; return (it.c === 'art' && q >= 0 ? QRANK[q] : it.r) || 'default'; };
 const rankNo = d => RORD.indexOf(rankName(d.id, d.q));
@@ -166,7 +168,7 @@ function farmBar() {
   }
   const h = parts.length ? `<div>${parts.join('')}</div><button data-act="farmhide" aria-label="Закрыть подсказку" title="Закрыть на полдня">×</button>` : '';
   if (b.dataset.h !== h) { b.innerHTML = h; b.dataset.h = h; }
-  b.hidden = !h;
+  b.hidden = !h || (view === 'farm' && !itemView); // на вкладке «Фарм» то же самое видно и так
 }
 
 function paint() {
@@ -238,7 +240,7 @@ function row(d) {
     <span class="r"><span class="win">+${short(d.profit)}</span><br><span class="sub num">${pct(d.percent)}</span></span>
     <span class="r dim num">${d.hours < 1 ? '&lt;1' + nb + 'ч' : dur(d.hours)}</span></button>`;
 }
-const blurryHTML = () => `<div class="group blur"><p><strong>Вижу строку с деньгами, но цифры не разобрал.</strong> Впиши баланс наверху, а эту картинку скинь тому, от кого у тебя Барыга: по ней можно научить её читать.</p><img src="/api/blurry?t=${S.blurry}" alt="Строка с деньгами, вырезанная с экрана"></div>`;
+const blurryHTML = () => S.badLots ? `<div class="group blur"><p><strong>Не разобрал твои лоты: ${num(S.badLots)}.</strong> Наведи курсор куда-нибудь в сторону от списка и нажми ${esc(S.config.overlayKey)} ещё раз. Если не поможет, скинь эту картинку тому, от кого у тебя Барыга.</p><img src="/api/blurry?t=${S.blurry}" alt="Список лотов, вырезанный с экрана"></div>` : `<div class="group blur"><p><strong>Вижу строку с деньгами, но цифры не разобрал.</strong> Впиши баланс наверху, а эту картинку скинь тому, от кого у тебя Барыга: по ней можно научить её читать.</p><img src="/api/blurry?t=${S.blurry}" alt="Строка с деньгами, вырезанная с экрана"></div>`;
 function paintDeals() {
   if (main.dataset.v !== 'deals') {
     main.dataset.v = 'deals';
@@ -370,16 +372,37 @@ function paintCheck() {
 function paintPage() {
   main.dataset.v = view;
   const old = main.firstElementChild, y = old && old.dataset.p === view ? old.scrollTop : 0;
-  main.innerHTML = `<div class="page scroll" data-p="${view}">${{ watch: watchHTML, stock: stockHTML, setup: setupHTML }[view]()}</div>`;
+  main.innerHTML = `<div class="page scroll" data-p="${view}">${{ farm: farmHTML, watch: watchHTML, stock: stockHTML, setup: setupHTML }[view]()}</div>`;
   main.firstElementChild.scrollTop = y;
   if ($('#pick')) bindPick();
   if (view === 'stock' && S.wallet.capital.length > 1) capitalChart();
 }
+// Всё, что можно нафармить и налутать: сначала то, что подорожало сильнее.
+let farmSort = 'up';
+function farmHTML() {
+  const c = S.config;
+  if (!c.farmOn) return '<h1>Фарм</h1><p class="lead">Здесь видно, что сейчас выгодно фармить и какой хлам из тайников подорожал.</p><button class="btn" data-act="farmon">Начать следить за ценами</button>';
+  const rows = list => list.slice().sort((a, b) => farmSort === 'up' ? b.percent - a.percent : b.now - a.now).map(f => {
+    const hot = f.percent >= c.farmPercent, d = Math.abs(f.percent) < 1 ? '<span class="dim">как обычно</span>' : `<span class="${f.percent > 0 ? 'up' : 'down'}">${f.percent > 0 ? '+' : '−'}${pct(Math.abs(f.percent))}</span>`;
+    return `<tr data-farm-id="${esc(f.id)}"><td><div class="who">${slot(f.id, -1)}<div><button class="name" data-act="openfarm">${esc(nameOf(f.id))}</button>${hot ? '<div class="hit">Сейчас выгодно</div>' : ''}</div></div></td><td><b>${rub(f.now)}</b></td><td>${rub(f.usual)}</td><td>${d}</td><td>${f.perDay >= 1.5 ? '~' + num(f.perDay) : 'меньше двух'}</td></tr>`;
+  }).join('');
+  const table = (list, all) => {
+    const wait = all.filter(id => !list.some(f => f.id === id));
+    return (list.length ? `<div class="wide-t"><table class="farm-t"><thead><tr><th>Предмет</th><th>Берут сейчас<br>за штуку</th><th>Обычная цена</th><th>Разница</th><th>Лотов уходит<br>в день</th></tr></thead><tbody>${rows(list)}</tbody></table></div>` : '')
+      + (wait.length ? `<p class="dim">${list.length ? 'Ещё считаю' : 'Считаю обычные цены, это займёт несколько минут'}: ${wait.slice(0, 6).map(id => esc(nameOf(id))).join(', ')}${wait.length > 6 ? ` и ещё ${wait.length - 6}` : ''}.</p>` : '');
+  };
+  const mid = med(S.stash.map(f => f.percent)), n = S.stash.length;
+  const word = n < 8 ? '' : mid >= c.farmPercent ? `<p class="hit">Сейчас самое время бегать тайники: хлам берут в среднем на${nb}${pct(mid)} дороже обычного.</p>` : `<p class="dim">Тайники сейчас ${mid > 1 ? `чуть выгоднее обычного, в среднем +${pct(mid)}` : mid < -1 ? `дешевле обычного, в среднем −${pct(-mid)}` : 'стоят как обычно'}.</p>`;
+  return `<h1>Фарм</h1><p class="lead">Что сейчас выгодно фармить и лутать. Обычная цена это средняя за прошлые дни, с ней и сравниваю.</p>
+    <div class="seg" role="group" aria-label="Порядок"><button data-fsort="up" aria-pressed="${farmSort === 'up'}">Сильнее подорожало</button><button data-fsort="cost" aria-pressed="${farmSort === 'cost'}">Дороже стоит</button></div>
+    <section><h2>Бартер</h2>${table(S.farmAll, c.farmList)}</section>
+    <section><h2>Тайники</h2>${word}${table(S.stash, c.stashList)}</section>`;
+}
 function watchHTML() {
   const rows = S.favs.map(f => {
     const it = byId[f.id] || {}, art = it.c === 'art';
-    return `<tr data-id="${esc(f.id)}"><td><div class="who">${slot(f.id, f.q)}<div><button class="name" data-act="open">${esc(it.n || f.id)}</button><div class="sub">${f.scanned ? f.perDay ? `в день уходит ~${f.perDay >= 1.5 ? num(f.perDay) : dec(f.perDay, 1)}` : 'продаж за эти дни не было' : 'ещё не проверил'}</div></div></div></td>
-      <td>${art ? `<select class="in" data-f="q" aria-label="Качество"><option value="-1">любое качество</option>${QUAL.map((q, i) => `<option value="${i}"${f.q === i ? ' selected' : ''}>${q}</option>`).join('')}</select>` : ''}</td>
+    return `<tr data-id="${esc(f.id)}"><td><div class="who">${slot(f.id, f.q)}<div><button class="name" data-act="open">${esc(it.n || f.id)}</button><div class="sub">${f.scanned ? f.perDay ? `в день уходит ~${f.perDay >= 1.5 ? num(f.perDay) : dec(f.perDay, 1)}` : 'продаж за эти дни не было' : 'ещё не проверил'}</div>${(f.levels || []).length > 1 ? `<div class="lvls">${f.levels.map(l => `<span>+${l.p} <b>${brief(l.live)}</b></span>`).join('')}</div>` : ''}</div></div></td>
+      <td>${art ? `<select class="in" data-f="q" aria-label="Качество"><option value="-1">любое качество</option>${QUAL.map((q, i) => `<option value="${i}"${f.q === i ? ' selected' : ''}>${q}</option>`).join('')}</select>` : ''}${POINTED.includes(it.c) ? `<select class="in" data-f="p" aria-label="Заточка"><option value="-1">любая заточка</option>${Array.from({ length: 16 }, (_, i) => `<option value="${i}"${f.p === i ? ' selected' : ''}>+${i}</option>`).join('')}</select>` : ''}</td>
       <td class="${f.hitUp ? 'hit' : ''}">${f.live ? rub(f.live) : f.scanned ? '<span class="dim">мало продаж</span>' : ''}</td>
       <td>${f.market ? rub(f.market) : ''}</td>
       <td>${Math.abs(f.change) >= .5 ? `<span class="${f.change > 0 ? 'up' : 'down'}">${f.change > 0 ? '+' : '−'}${pct(Math.abs(f.change))}</span>` : f.market ? '<span class="dim">ровно</span>' : ''}</td>
@@ -419,23 +442,48 @@ function ownHTML() {
     ${c === 'art' ? `<label>Качество<select class="in" data-own="q">${QUAL.map((q, i) => `<option value="${i}"${+own.q === i ? ' selected' : ''}>${q}</option>`).join('')}</select></label>` : ''}
     ${c === 'art' || c === 'weapon' || c === 'armor' ? f('p', 'Заточка', 80, '0') : ''}${f('goal', 'Сообщить, когда дойдёт до', 190, 'или решу сам')}<button class="btn">Добавить</button></form>`;
 }
+const leftOf = p => {
+  const m = (p.ends - S.now) / 6e4;
+  return !p.ends ? '' : m <= 0 ? 'время вышло' : m < 60 ? `ещё ${Math.ceil(m)} мин` : m < 2880 ? `ещё ${Math.floor(m / 60)} ч` : `ещё ${Math.floor(m / 1440)} дн.`;
+};
+const costHTML = p => p.noCost ? `<input class="in" data-cost="${p.n}" aria-label="За сколько купил" placeholder="сколько?">` : p.buy ? rub(p.buy) : '<span class="dim">сам добыл</span>';
+// Что происходит с лотом, одной строкой.
+function lotState(p) {
+  if (p.gone) return '<div class="hit">Пропал с аукциона, проверяю, купили ли</div>';
+  if (p.told) return '<div class="hit">Цена взлетела, можно переставить дороже</div>';
+  if (p.cheaper) return `<div class="down">Дешевле твоего: ${num(p.cheaper)}, самый дешёвый за ${rub(p.best * p.amount)}</div>`;
+  return p.checked ? '<div class="sub">Дешевле никого нет</div>' : '';
+}
 function stockHTML() {
-  const w = S.wallet;
-  const hold = w.hold.map(p => {
+  const w = S.wallet, eye = S.config.hasOverlay && S.config.overlay && S.config.readMoney && !S.demo;
+  const who = (p, sub, more) => `<div class="who">${slot(p.id, p.q)}<div><button class="name" data-act="open">${esc(nameOf(p.id))}</button><div class="sub">${sub.filter(Boolean).join(', ')}</div>${more}</div></div>`;
+  const lots = w.hold.filter(p => p.list), rest = w.hold.filter(p => !p.list);
+  const onsale = lots.map(p => {
     const total = p.nowUnit * p.amount, gain = p.nowNet - p.buy;
-    return `<tr data-n="${p.n}"><td><div class="who">${slot(p.id, p.q)}<div><button class="name" data-act="open">${esc(nameOf(p.id))}</button><div class="sub">${[subOf(p), 'куплено ' + when(p.bought)].filter(Boolean).join(', ')}</div>${p.told ? '<div class="hit">' + (p.goal ? 'Дошло до твоей цены' : 'Цена взлетела, пора продавать') + '</div>' : ''}</div></div></td>
-      <td>${rub(p.buy)}</td><td><b>${total ? rub(total) : '<span class="dim">узнаю…</span>'}</b>${p.amount > 1 && total ? `<div class="sub dim">по ${rub(p.nowUnit)}</div>` : ''}</td><td class="${gain >= 0 ? 'up' : 'down'}">${total ? plus(gain) : ''}</td>
+    return `<tr data-n="${p.n}"><td>${who(p, [subOf(p), leftOf(p)], lotState(p))}</td>
+      <td>${costHTML(p)}</td><td><b>${rub(p.list)}</b>${p.amount > 1 ? `<div class="sub dim">по ${rub(p.list / p.amount)}</div>` : ''}</td>
+      <td>${p.checked && total ? rub(total) : `<span class="dim">${p.checked ? 'мало продаж' : 'узнаю…'}</span>`}</td>
+      <td class="${p.noCost ? '' : gain >= 0 ? 'up' : 'down'}">${p.noCost ? `придёт ${rub(p.nowNet)}` : plus(gain)}</td>
+      <td class="acts"><button class="btn sec" data-act="soldlot">Продал</button><button class="link" data-act="unlist">Снял с аукциона</button></td></tr>`;
+  }).join('');
+  const hold = rest.map(p => {
+    const total = p.nowUnit * p.amount, gain = p.nowNet - p.buy;
+    return `<tr data-n="${p.n}"><td>${who(p, [subOf(p), p.noCost ? '' : 'куплено ' + when(p.bought)], p.told ? '<div class="hit">' + (p.goal ? 'Дошло до твоей цены' : 'Цена взлетела, пора продавать') + '</div>' : '')}</td>
+      <td>${costHTML(p)}</td><td><b>${total ? rub(total) : '<span class="dim">узнаю…</span>'}</b>${p.amount > 1 && total ? `<div class="sub dim">по ${rub(p.nowUnit)}</div>` : ''}</td><td class="${p.noCost ? '' : gain >= 0 ? 'up' : 'down'}">${!total ? '' : p.noCost ? `придёт ${rub(p.nowNet)}` : plus(gain)}</td>
       <td><input class="in" data-goal aria-label="Сообщить, когда цена дойдёт до" placeholder="${p.tellAt ? num(p.tellAt) : 'решу сам'}" value="${p.goal ? num(p.goal) : ''}"></td>
       <td><form class="sellf" data-sell="${p.n}"><input class="in" aria-label="За сколько продал" value="${total ? num(total) : ''}"><button class="btn">Продал</button></form></td>
       <td><button class="link" data-act="unbuy">Отменить</button></td></tr>`;
   }).join('');
-  const sold = w.sold.map(p => `<tr><td><div class="who">${slot(p.id, p.q)}<div><span class="name">${esc(nameOf(p.id))}</span><div class="sub">${[subOf(p), when(p.soldAt)].filter(Boolean).join(', ')}</div></div></div></td><td>${rub(p.buy)}</td><td>${rub(p.sold)}</td><td>${rub(p.net)}</td><td class="${p.net >= p.buy ? 'up' : 'down'}">${plus(p.net - p.buy)}</td></tr>`).join('');
+  const sold = w.sold.map(p => `<tr data-n="${p.n}"><td><div class="who">${slot(p.id, p.q)}<div><span class="name">${esc(nameOf(p.id))}</span><div class="sub">${[subOf(p), when(p.soldAt)].filter(Boolean).join(', ')}</div></div></div></td><td>${costHTML(p)}</td><td>${rub(p.sold)}</td><td>${rub(p.net)}</td><td class="${p.noCost ? '' : p.net >= p.buy ? 'up' : 'down'}">${p.noCost ? '' : plus(p.net - p.buy)}</td><td>${p.auto ? '<button class="link" data-act="unsell">Не продал</button>' : ''}</td></tr>`).join('');
+  const how = `Открой в планшете «Мои лоты» и нажми ${esc(S.config.overlayKey)}: прочитаю их с экрана и добавлю сюда. Если страниц несколько, нажми на каждой.`;
   return `<h1>Покупки</h1><p class="lead">Нажимай «Купил» в сделках, а тут отмечай, за сколько продал. Баланс сойдётся сам, комиссию вычту.</p>
-    <div class="ledger">${w.known ? `<div>Всего у тебя<b>${rub(w.balance + w.invested)}</b></div>` : ''}<div>Лежит в товаре<b>${rub(w.invested)}</b></div><div>Заработано на перепродаже<b>${rub(w.earned)}</b></div></div>
+    <div class="ledger">${w.known ? `<div>Всего у тебя<b>${rub(w.balance + w.invested)}</b></div>` : ''}<div>Лежит в товаре<b>${rub(w.invested)}</b></div>${lots.length ? `<div>Стоит на аукционе<b>${rub(lots.reduce((s, p) => s + p.list, 0))}</b></div>` : ''}<div>Заработано на перепродаже<b>${rub(w.earned)}</b></div></div>
+    ${S.blurry && S.badLots ? blurryHTML() : ''}
+    ${onsale ? `<section><h2>Стоит на аукционе</h2><p class="dim under">Проверяю раз в минуту. Купят, перебьют цену или лот вернётся, увидишь здесь.${lots.some(p => p.noCost) ? ' Впиши, за сколько купил, и я посчитаю прибыль. Если добыл сам, впиши 0.' : ''}${eye ? ' Выставил ещё? ' + how : ''}</p><div class="wide-t"><table><thead><tr><th>Предмет</th><th>Купил за</th><th>Стоит за</th><th>Сейчас берут за</th><th>Чистыми</th><th></th></tr></thead><tbody>${onsale}</tbody></table></div></section>` : eye ? `<section><h2>Уже есть лоты на аукционе?</h2><p class="under">${how} Дальше сам увижу, когда их купят.</p></section>` : ''}
     <section><h2>Надо продать</h2>${hold ? '<p class="dim under">Эти вещи проверяю раз в минуту. Когда цена подскочит на 10%, скажу сам. Хочешь ждать другую цену, впиши её за весь лот.</p>' : ''}${hold ? `<div class="wide-t"><table><thead><tr><th>Предмет</th><th>Купил за</th><th>Выставляй за</th><th>Чистыми</th><th>Сообщить,<br>когда дойдёт до</th><th>За сколько продал</th><th></th></tr></thead><tbody>${hold}</tbody></table></div>` : '<p class="dim">Сейчас ничего не лежит.</p>'}</section>
     <section><h2>Купил сам, без подсказки?</h2><p class="dim under">Добавь вещь сюда, и я скажу, когда она подорожает.</p>${ownHTML()}</section>
     ${w.capital.length > 1 ? '<section><h2>Как растут деньги</h2><p class="dim">Баланс вместе с тем, что вложено в товар</p><div class="chart" id="cap"></div></section>' : ''}
-    ${sold ? `<section><h2>Продано</h2><div class="wide-t"><table><thead><tr><th>Предмет</th><th>Купил за</th><th>Продал за</th><th>Пришло</th><th>Чистыми</th></tr></thead><tbody>${sold}</tbody></table></div></section>` : ''}`;
+    ${sold ? `<section><h2>Продано</h2><div class="wide-t"><table><thead><tr><th>Предмет</th><th>Купил за</th><th>Продал за</th><th>Пришло</th><th>Чистыми</th><th></th></tr></thead><tbody>${sold}</tbody></table></div></section>` : ''}`;
 }
 
 // ---------- настройки ----------
@@ -474,7 +522,7 @@ function setupHTML() {
     ${c.farmOn ? `<div class="f"><label for="fmp">Говорить, если дороже обычного на</label><input class="in" id="fmp" data-n="farmPercent" value="${dec(c.farmPercent, 1)}"><span>%</span></div>
     ${tick('stashOn', c.stashOn, 'Тайники: хлам и топливо для крафтеров')}
     <p class="dim">Обычная цена это средняя за прошлые дни. Для тайников смотрю на всё сразу: ${c.stashList.length} ${plural(c.stashList.length, 'вещь', 'вещи', 'вещей')}, от канистр и ткани до дрожжей.</p>
-    <p>Бартер, который ты готов фармить:</p>
+    <p class="dim">Цены всего этого видно на вкладке «Фарм». А здесь отметь бартер, о котором говорить в подсказке сверху:</p>
     <div class="cats">${c.farmList.map(id => { const f = S.farmAll.find(x => x.id === id); return `<label class="tick"><input type="checkbox" data-farm="${id}"${c.farm.includes(id) ? ' checked' : ''}><span>${esc(nameOf(id))}${f ? `<br><span class="dim">${short(f.now)}, обычно ${short(f.usual)}</span>` : ''}</span></label>`; }).join('')}</div>` : ''}</div></div>
   <div class="set"><h2>Деньги</h2><div class="body">
     <div class="f"><label for="rs">Не тратить на закупку</label><input class="in" id="rs" data-n="reserve" value="${dec(c.reserve, 1)}"><span>% баланса</span></div><p class="dim">За выставление лота игра берёт взнос, поэтому выходить в полный ноль нельзя.</p>
@@ -491,7 +539,7 @@ function setupHTML() {
     ${c.overlay ? `<div class="f"><label for="ok">Клавиша</label><select class="in" id="ok" data-ok>${c.overlayKeys.map(k => `<option${k === c.overlayKey ? ' selected' : ''}>${k}</option>`).join('')}</select></div>${c.overlayErr ? `<p class="err">${esc(c.overlayErr)}</p>` : ''}
     ${c.overlay ? `<div class="f"><label for="oz">Размер окошка</label><select class="in" id="oz" data-oz>${[...new Set([60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200, c.overlayZoom])].sort((a, b) => a - b).map(z => `<option value="${z}"${z === c.overlayZoom ? ' selected' : ''}>${z}%</option>`).join('')}</select><span class="dim">или кнопки − и + на самом окошке</span></div>` : ''}
     ${S.blurry ? blurryHTML() : ''}
-    ${c.overlay ? tick('readMoney', c.readMoney, 'Самому смотреть, сколько у меня денег, когда открыт инвентарь') + (c.readMoney ? `<p class="dim">Первый раз открой в игре инвентарь и нажми ${esc(c.overlayKey)}, чтобы я запомнил место. Дальше баланс обновляется сам, стоит заглянуть в инвентарь. Я смотрю только на картинку экрана: снимки не сохраняю и никуда не отправляю.</p>` : '') : ''}
+    ${c.overlay ? tick('readMoney', c.readMoney, 'Смотреть на экран игры: сколько у меня денег и какие лоты стоят') + (c.readMoney ? `<p class="dim">Первый раз открой в игре инвентарь и нажми ${esc(c.overlayKey)}, чтобы я запомнил место. Дальше баланс обновляется сам, стоит заглянуть в инвентарь. А «Мои лоты» открой в планшете и нажми ту же клавишу, они появятся в «Покупках». Я смотрю только на картинку экрана: снимки не сохраняю и никуда не отправляю.</p>` : '') : ''}
     <p class="dim">Игра должна идти в окне без рамок. Окошко можно перетащить за шапку, клик по лоту копирует его название. В саму игру программа не лезет.</p>` : ''}</div></div>` : ''}
   <div class="set"><h2>Как работать</h2><div class="body">
     ${tick('copy', c.copy, 'Копировать название, когда нажимаю на лот')}
@@ -512,7 +560,7 @@ const cfg = set => act(async () => { await post('config', { set }); await refres
 // ---------- предмет ----------
 async function openItem(id, q, p) {
   itemView = { id, q, p, days: 7, data: null };
-  const back = { deals: 'к сделкам', watch: 'к списку', stock: 'к покупкам', setup: 'к настройкам' }[view];
+  const back = { deals: 'к сделкам', farm: 'к фарму', watch: 'к списку', stock: 'к покупкам', setup: 'к настройкам' }[view];
   main.dataset.v = 'item';
   main.innerHTML = `<div class="page scroll"><button class="link back" data-act="back">Назад ${back}</button><div class="itemhead">${slot(id, q ?? -1)}<div class="grow"><h1>${esc(nameOf(id))}</h1><p class="dim">${CATS[(byId[id] || {}).c] || ''}</p></div><button class="btn sec" data-act="copyitem">Скопировать имя</button><button class="btn sec" data-act="ownitem">Уже купил</button><button class="btn" data-act="favitem"></button></div><div id="ibody"><p class="dim">Загружаю продажи…</p></div></div>`;
   favLabel(); paint();
@@ -528,6 +576,27 @@ function favLabel() { const b = main.querySelector('[data-act=favitem]'); if (b)
 const vkey = x => x.q + '/' + x.p;
 function med(a) { if (!a.length) return 0; a = a.slice().sort((x, y) => x - y); const m = (a.length - 1) / 2; return (a[Math.floor(m)] + a[Math.ceil(m)]) / 2; }
 function clean(s) { if (s.length < 4) return s; const m = med(s.map(x => x.u)); return s.filter(x => x.u >= m / 5 && x.u <= m * 5); }
+const upper = t => t[0].toUpperCase() + t.slice(1);
+// Почём берут каждую разновидность: медиана последних продаж.
+function priceOf(k) {
+  const d = itemView.data, all = clean(d.sales.filter(s => vkey(s) === k)).sort((a, b) => b.t - a.t);
+  const near = all.filter(s => s.t > Date.now() - 3 * 864e5), use = near.length >= 3 ? near : all.slice(0, 5), lots = d.lots.filter(l => vkey(l) === k);
+  return { v: use.length ? med(use.map(s => s.u)) : 0, n: all.length, low: lots.length ? Math.min(...lots.map(l => l.u)) : 0 };
+}
+// Таблица цен: качество по строкам, заточка по столбцам. Нажал на цену, внизу график по ней.
+function priceGrid(v, vs) {
+  if (vs.length < 2) return '';
+  const art = (byId[v.id] || {}).c === 'art', now = v.k.split('/').map(Number);
+  const cols = [...new Set([0, 5, 10, 15, now[1]])].sort((a, b) => a - b), rows = [...new Set(vs.map(([, g]) => g.q))].sort((a, b) => a - b);
+  const cell = (q, p) => {
+    const k = q + '/' + p, x = priceOf(k);
+    if (!x.n && !x.low) return '<td class="dim">нет</td>';
+    return `<td><button class="pc" data-vk="${k}" aria-pressed="${k === v.k}"><b>${x.v ? rub(x.v) : 'от ' + rub(x.low)}</b><span>${x.n ? `${num(x.n)} ${plural(x.n, 'продажа', 'продажи', 'продаж')}` : 'ещё не продавали'}</span></button></td>`;
+  };
+  const rest = vs.filter(([, g]) => !cols.includes(g.p)).sort((a, b) => a[1].q - b[1].q || a[1].p - b[1].p);
+  return `<section class="grid"><h2>Почём берут</h2><div class="wide-t"><table><thead><tr><th>${art ? 'Качество' : ''}</th>${cols.map(p => `<th>${p ? '+' + p : 'Без заточки'}</th>`).join('')}</tr></thead><tbody>${rows.map(q => `<tr><td>${art ? `<span class="rk-t rk-${QRANK[q] || 'default'}">${upper(QUAL[q] || '')}</span>` : 'Цена'}</td>${cols.map(p => cell(q, p)).join('')}</tr>`).join('')}</tbody></table></div>
+    ${rest.length ? `<div class="f"><select class="in" id="vsel" aria-label="Другая заточка"><option value="">другая заточка</option>${rest.map(([k, g]) => `<option value="${k}">${variant(g.q, g.p)}: ${brief(priceOf(k).v || priceOf(k).low)}</option>`).join('')}</select></div>` : ''}<p class="dim">Нажми на цену, и график с лотами ниже будут про неё.</p></section>`;
+}
 function drawItem() {
   const v = itemView, d = v.data, groups = {};
   d.sales.forEach(s => (groups[vkey(s)] = groups[vkey(s)] || { q: s.q, p: s.p, n: 0 }).n++);
@@ -537,15 +606,13 @@ function drawItem() {
   const since = Date.now() - v.days * 864e5;
   const mine = clean(d.sales.filter(s => vkey(s) === v.k)), sales = mine.filter(s => s.t >= since);
   const lots = d.lots.filter(s => vkey(s) === v.k).sort((a, b) => a.u - b.u);
-  const lab = g => variant(g.q, g.p) || 'без заточки';
   const stack = lots.some(l => l.n > 1) || sales.some(l => l.n > 1);
-  $('#ibody').innerHTML = `<div class="bar"><div class="seg">${[1, 3, 7, 30].map(n => `<button data-days="${n}" aria-pressed="${v.days === n}">${n} ${plural(n, 'день', 'дня', 'дней')}</button>`).join('')}</div>
-    ${vs.length > 1 ? `<select class="in" id="vsel" aria-label="Вариант">${vs.map(([k, g]) => `<option value="${k}"${k === v.k ? ' selected' : ''}>${lab(g)}, ${g.n} ${plural(g.n, 'продажа', 'продажи', 'продаж')}</option>`).join('')}</select>` : ''}
+  $('#ibody').innerHTML = `${priceGrid(v, vs)}<div class="bar">${vs.length > 1 ? `<h2>${upper(variant(...v.k.split('/').map(Number)) || 'без заточки')}</h2>` : ''}<div class="seg">${[1, 3, 7, 30].map(n => `<button data-days="${n}" aria-pressed="${v.days === n}">${n} ${plural(n, 'день', 'дня', 'дней')}</button>`).join('')}</div>
     <span class="dim">Точки это продажи, линия это обычная цена за штуку</span></div>
     <div class="chart" id="ch"></div>
     <div class="two"><section><h2>Сейчас на аукционе</h2>${lots.length ? table(['За штуку', stack ? 'Штук' : '', stack ? 'Весь лот' : '', 'Осталось'], lots.slice(0, 25).map(l => [rub(l.u), stack ? num(l.n) : '', stack ? rub(l.buy) : '', left(l.ends)])) : '<p class="dim">Лотов с выкупом нет.</p>'}</section>
     <section><h2>Последние продажи</h2>${mine.length ? table(['За штуку', stack ? 'Штук' : '', 'Когда'], mine.slice(0, 25).map(s => [rub(s.u), stack ? num(s.n) : '', when(s.t)])) : '<p class="dim">Продаж не видно.</p>'}</section></div>`;
-  const sel = $('#vsel'); if (sel) sel.onchange = e => { v.k = e.target.value; drawItem(); };
+  const sel = $('#vsel'); if (sel) sel.onchange = e => { if (e.target.value) { v.k = e.target.value; drawItem(); } };
   if (sales.length < 2) { $('#ch').innerHTML = '<p class="dim" style="padding:30px 0">За это время продаж почти не было, график не построить.</p>'; return; }
   const slots = { 1: 24, 3: 24, 7: 28, 30: 30 }[v.days], t0 = Math.max(since, Math.min(...sales.map(s => s.t))), t1 = Date.now(), step = (t1 - t0) / slots, line = [];
   for (let i = 0; i < slots; i++) {
@@ -627,7 +694,9 @@ document.addEventListener('click', e => {
     return cfg({ [k]: RORD.filter(x => x === r ? !on.includes(r) : on.includes(x)) });
   }
   if (t.dataset.add && view === 'stock') { own = { id: t.dataset.add }; paintPage(); return main.querySelector('[data-own=price]').focus(); }
-  if (t.dataset.add) return act(async () => { await post('fav', { id: t.dataset.add, on: true, q: -1, below: 0 }); toast('Слежу: ' + nameOf(t.dataset.add)); t.blur(); $('#pick').value = ''; await refresh(); paintPage(); });
+  if (t.dataset.add) return act(async () => { await post('fav', { id: t.dataset.add, on: true, q: -1, p: -1, below: 0 }); toast('Слежу: ' + nameOf(t.dataset.add)); t.blur(); $('#pick').value = ''; await refresh(); paintPage(); });
+  if (t.dataset.fsort) { farmSort = t.dataset.fsort; return paintPage(); }
+  if (t.dataset.vk) { itemView.k = t.dataset.vk; return drawItem(); }
   if (t.dataset.days) { itemView.days = +t.dataset.days; return drawItem(); }
   if (t.dataset.paintSet) return cfg({ paint: t.dataset.paintSet });
   const d = pool().find(x => x.key === sel), tr = t.closest('tr');
@@ -644,17 +713,22 @@ document.addEventListener('click', e => {
     copyitem: () => copyName(itemView.id),
     chart: () => openItem(d.id, d.q, d.p),
     reopen: () => openItem(itemView.id, itemView.q, itemView.p),
-    fav: () => act(async () => { await post('fav', { id: d.id, on: true, q: d.q, below: 0 }); toast('Слежу: ' + nameOf(d.id)); refresh(); }),
-    favitem: () => act(async () => { const on = !S.favs.some(f => f.id === itemView.id); await post('fav', { id: itemView.id, on, q: -1, below: 0 }); toast(on ? 'Слежу: ' + nameOf(itemView.id) : 'Больше не слежу'); await refresh(); favLabel(); }),
+    fav: () => act(async () => { await post('fav', { id: d.id, on: true, q: d.q, p: d.to || d.p, below: 0 }); toast('Слежу: ' + nameOf(d.id)); refresh(); }),
+    favitem: () => act(async () => { const on = !S.favs.some(f => f.id === itemView.id); const [q, p] = POINTED.includes((byId[itemView.id] || {}).c) && itemView.k ? itemView.k.split('/').map(Number) : [-1, -1]; await post('fav', { id: itemView.id, on, q, p, below: 0 }); toast(on ? 'Слежу: ' + [nameOf(itemView.id), variant(q, p)].filter(Boolean).join(' ') : 'Больше не слежу'); await refresh(); favLabel(); }),
     hide: () => act(async () => { const k = d.key; await post('hide', { key: k, on: true }); sel = null; toast('Лот скрыт', () => act(async () => { await post('hide', { key: k, on: false }); refresh(); })); refresh(); }),
     ban: () => act(async () => { const id = d.id; await post('ban', { id, on: true }); sel = null; toast('Больше не показываю: ' + nameOf(id), () => act(async () => { await post('ban', { id, on: false }); refresh(); })); refresh(); }),
     unban: () => act(async () => { await post('ban', { id: t.dataset.id, on: false }); await refresh(); paintPage(); }),
     ownitem: () => { own = { id: itemView.id, q: itemView.q, p: itemView.p > 0 ? itemView.p : '' }; go('stock'); const i = main.querySelector('[data-own=price]'); i.focus(); i.scrollIntoView({ block: 'center' }); },
     ownback: () => { own = null; paintPage(); $('#pick').focus(); },
     buy: () => act(async () => { t.disabled = true; try { const n = await post('buy', { key: d.key }); sel = null; await refresh(); toast(S.wallet.known ? 'Записал. В кармане ' + rub(S.wallet.balance) : 'Записал в покупки', () => act(async () => { await post('unbuy', { n: +n }); refresh(); })); } finally { t.disabled = false; } }),
+    soldlot: () => act(async () => { const p = S.wallet.hold.find(h => h.n === +tr.dataset.n), gain = +await post('sell', { n: p.n, price: p.list }); t.blur(); await refresh(); paintPage(); toast(p.noCost ? 'Записал, продано за ' + rub(p.list) : gain >= 0 ? 'Красава, чистыми ' + plus(gain) : 'Записал, в этот раз ' + plus(gain)); }),
+    unlist: () => act(async () => { await post('unlist', { n: +tr.dataset.n }); toast('Лот снят, вещь снова у тебя'); t.blur(); await refresh(); paintPage(); }),
+    unsell: () => act(async () => { await post('unsell', { n: +tr.dataset.n }); toast('Вернул вещь в покупки'); t.blur(); await refresh(); paintPage(); }),
     unbuy: () => act(async () => { await post('unbuy', { n: +tr.dataset.n }); toast('Покупка убрана, деньги снова в кармане'); t.blur(); await refresh(); paintPage(); }),
-    open: () => { const p = tr.dataset.id ? { id: tr.dataset.id } : S.wallet.hold.find(h => h.n === +tr.dataset.n); openItem(p.id, p.q, p.p); },
-    unfav: () => act(async () => { await post('fav', { id: tr.dataset.id, on: false, q: -1 }); t.blur(); await refresh(); paintPage(); }),
+    open: () => { const p = tr.dataset.id ? S.favs.find(f => f.id === tr.dataset.id) : S.wallet.hold.find(h => h.n === +tr.dataset.n); openItem(p.id, p.q, p.p); },
+    farmon: () => cfg({ farmOn: true }).then(() => { t.blur(); paintPage(); }),
+    openfarm: () => openItem(t.closest('tr').dataset.farmId, -1, 0),
+    unfav: () => act(async () => { await post('fav', { id: tr.dataset.id, on: false, q: -1, p: -1 }); t.blur(); await refresh(); paintPage(); }),
     back: () => { itemView = null; main.innerHTML = ''; main.dataset.v = ''; paint(); if (view !== 'deals') paintPage(); },
     keyedit: () => { keyEdit = true; paintPage(); $('#kid').focus(); },
     keyshow: () => { const i = $('#ksec'), on = i.type === 'password'; i.type = on ? 'text' : 'password'; t.textContent = on ? 'Скрыть' : 'Показать'; },
@@ -723,16 +797,22 @@ document.addEventListener('change', e => {
     return cfg({ [t.dataset.n]: val });
   }
   if (t.dataset.own === 'q') own.q = t.value;
+  if (t.dataset.cost) {
+    const v = t.value.trim() === '0' ? 0 : parseMoney(t.value);
+    if (!t.value.trim()) return;
+    if (v === null) return toast('Напиши сумму числом, можно коротко: 2кк или 500к', null, true);
+    return act(async () => { await post('cost', { n: +t.dataset.cost, price: v }); toast(v ? 'Записал, прибыль посчитал' : 'Записал: добыл сам, всё в плюс'); await refresh(); if (!main.contains(document.activeElement) || document.activeElement === t) { t.blur(); paintPage(); } });
+  }
   if ('goal' in t.dataset) {
     const v = t.value.trim() ? parseMoney(t.value) : 0;
     if (v === null) return toast('Напиши сумму числом, можно коротко: 2кк или 500к', null, true);
     act(async () => { await post('goal', { n: +t.closest('tr').dataset.n, goal: v }); toast(v ? 'Сообщу, когда дойдёт до ' + rub(v) : 'Решу сам, когда пора'); await refresh(); if (!main.contains(document.activeElement) || document.activeElement === t) { t.blur(); paintPage(); } });
   }
   if (t.dataset.f) {
-    const id = t.closest('tr').dataset.id, tr = t.closest('tr'), q = tr.querySelector('[data-f=q]');
+    const id = t.closest('tr').dataset.id, tr = t.closest('tr'), q = tr.querySelector('[data-f=q]'), p = tr.querySelector('[data-f=p]');
     const [v, up] = ['below', 'above'].map(k => { const s = tr.querySelector(`[data-f=${k}]`).value.trim(); return s ? parseMoney(s) : 0; });
     if (v === null || up === null) return toast('Напиши сумму числом, можно коротко: 2кк или 500к', null, true);
-    act(async () => { await post('fav', { id, on: true, q: q ? +q.value : -1, below: v, above: up }); if (t.dataset.f === 'below') toast(v ? 'Сообщу, когда будет дешевле ' + rub(v) : 'Больше не жду, пока подешевеет'); if (t.dataset.f === 'above') toast(up ? 'Сообщу, когда будут брать от ' + rub(up) : 'Больше не жду, пока подорожает'); await refresh(); if (!main.contains(document.activeElement) || document.activeElement === t) { t.blur(); paintPage(); } });
+    act(async () => { await post('fav', { id, on: true, q: q ? +q.value : -1, p: p ? +p.value : -1, below: v, above: up }); if (t.dataset.f === 'below') toast(v ? 'Сообщу, когда будет дешевле ' + rub(v) : 'Больше не жду, пока подешевеет'); if (t.dataset.f === 'above') toast(up ? 'Сообщу, когда будут брать от ' + rub(up) : 'Больше не жду, пока подорожает'); await refresh(); if (!main.contains(document.activeElement) || document.activeElement === t) { t.blur(); paintPage(); } });
   }
 });
 document.addEventListener('input', e => { if (e.target.dataset.own && own) own[e.target.dataset.own] = e.target.value; });

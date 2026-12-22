@@ -162,6 +162,25 @@ func (s strip) tryDigit(x0, y0, h float64, buf []float64) (best int, d1, d2 floa
 	return
 }
 
+// settle делает то же, что tryDigit, но даёт каждой цифре чуть подвинуться:
+// игра ставит их на экран не совсем ровно. Поблажка всем десяти одинаковая.
+func (s strip) settle(x0, y0, h float64, buf []float64) (best int, d1, d2 float64) {
+	d1, d2 = 9, 9
+	for d := 0; d < 10; d++ {
+		e := 9.0
+		for dx := -.6; dx < .61; dx += .15 {
+			e = math.Min(e, s.miss(d, x0+dx, y0, h, buf))
+		}
+		switch {
+		case e < d1:
+			d2, d1, best = d1, e, d
+		case e < d2:
+			d2 = e
+		}
+	}
+	return
+}
+
 func (s strip) at(x, y int) float64 {
 	x, y = x-s.x, y-s.y
 	if x < 0 || y < 0 || x >= s.w || y >= s.h {
@@ -211,10 +230,14 @@ func (s strip) edge(p place, i int) bool {
 }
 
 const (
-	sureDigit = .10 // насколько цифра может не совпасть с рисунком
-	sureGap   = .04 // насколько следующая должна быть хуже
-	sureTimes = 1.7 // и во сколько раз
+	sureDigit = .10  // насколько цифра может не совпасть с рисунком
+	sureGap   = .025 // насколько следующая должна быть хуже
+	sureTimes = 1.7  // и во сколько раз
 )
+
+func sureOf(d1, d2 float64) bool {
+	return d1 <= sureDigit && d2-d1 >= sureGap && d2 >= d1*sureTimes
+}
 
 // number читает число, которое кончается перед «руб.»: tail это левый край
 // «р», base низ цифр, h примерная высота.
@@ -321,9 +344,11 @@ func (s strip) from(p place, far, tall float64, count func(place) int, buf []flo
 	pow := int64(1)
 	ok = n < maxDigits
 	for i := 0; i < n; i++ {
-		d, d1, d2 := s.tryDigit(best.digit(i), best.y, best.h, buf)
-		if d1 > sureDigit || d2-d1 < sureGap || d2 < d1*sureTimes {
-			ok = false
+		d, d1, d2 := s.settle(best.digit(i), best.y, best.h, buf)
+		if !sureOf(d1, d2) {
+			// Мелкую цифру бывает легче узнать, когда она стоит ровно на своём месте.
+			e, e1, e2 := s.tryDigit(best.digit(i), best.y, best.h, buf)
+			ok = ok && e == d && sureOf(e1, e2)
 		}
 		if debugDigits != nil {
 			debugDigits(d, d1, d2)

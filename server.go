@@ -40,10 +40,12 @@ type stateView struct {
 	Sharps  []Deal         `json:"sharps"`
 	FarmUp  []farmTip      `json:"farmUp"`
 	FarmAll []farmPrice    `json:"farmAll"`
+	Stash   []farmPrice    `json:"stash"`
 	Wallet  walletView     `json:"wallet"`
 	Favs    []favView      `json:"favs"`
 	Alerts  []alert        `json:"alerts"`
-	Blurry  int64          `json:"blurry"` // когда не разобрали деньги на экране, 0 если всё хорошо
+	Blurry  int64          `json:"blurry"`  // когда не разобрали деньги на экране, 0 если всё хорошо
+	BadLots int            `json:"badLots"` // сколько своих лотов не разобрали, картинка та же
 	Config  map[string]any `json:"config"`
 	Now     int64          `json:"now"`
 	Update  updateView     `json:"update"`
@@ -53,7 +55,10 @@ type holding struct {
 	Purchase
 	NowUnit int64 `json:"nowUnit"` // по какой цене выставлять сейчас
 	NowNet  int64 `json:"nowNet"`
-	TellAt  int64 `json:"tellAt"` // на какой цене за весь лот дам знать
+	TellAt  int64 `json:"tellAt"`  // на какой цене за весь лот дам знать
+	Checked bool  `json:"checked"` // цены уже проверял
+	Cheaper int   `json:"cheaper"` // сколько таких же лотов стоит дешевле твоего
+	Best    int64 `json:"best"`    // и почём самый дешёвый, за штуку
 }
 
 type walletView struct {
@@ -65,6 +70,11 @@ type walletView struct {
 	Hold     []holding `json:"hold"`
 	Sold     []holding `json:"sold"`
 	Capital  []Point   `json:"capital"`
+}
+
+type level struct {
+	P    int   `json:"p"`
+	Live int64 `json:"live"`
 }
 
 type favView struct {
@@ -79,6 +89,7 @@ type favView struct {
 	Hit      bool    `json:"hit"`
 	Live     int64   `json:"live"` // почём берут прямо сейчас
 	HitUp    bool    `json:"hitUp"`
+	Levels   []level `json:"levels"` // почём берут с разной заточкой
 }
 
 func (a *App) view() stateView {
@@ -88,7 +99,7 @@ func (a *App) view() stateView {
 	w := a.wallet()
 	v := stateView{App: appVersion, Version: a.version, Demo: a.market.Demo(), NetErr: a.netErr, HookErr: a.hookErr,
 		LastID: a.lastID, LastAt: a.lastAt.UnixMilli(), Fresh: a.fresh, Fats: a.fats, FatP: a.fatProfit(), MinP: a.minProfit(),
-		Spend: a.spendable(), Now: now.UnixMilli(), Update: a.up.view(), Deals: []Deal{}, Sharps: []Deal{}, FarmUp: a.farmNews(now), FarmAll: a.farmPrices(farmList), Favs: []favView{}, Alerts: append([]alert{}, a.alerts...), Blurry: a.blurryAt}
+		Spend: a.spendable(), Now: now.UnixMilli(), Update: a.up.view(), Deals: []Deal{}, Sharps: []Deal{}, FarmUp: a.farmNews(now), FarmAll: a.farmPrices(farmList), Stash: a.farmPrices(stashList), Favs: []favView{}, Alerts: append([]alert{}, a.alerts...), Blurry: a.blurryAt, BadLots: a.blurryLots}
 	switch {
 	case errors.Is(a.fatal, errKey):
 		v.Problem = "key"
@@ -179,8 +190,13 @@ func (a *App) view() stateView {
 		if u, ok := a.nowUnit(&p, a.st[p.ID], now); ok {
 			h.NowUnit = u
 		}
+		h.Checked = a.st[p.ID] != nil && !a.st[p.ID].scanned.IsZero()
 		h.TellAt = p.threshold()
 		h.NowNet = netOf(h.NowUnit*int64(p.Amount), a.cfg.Fee) - p.Extra
+		if p.List > 0 {
+			h.NowNet = netOf(p.List, a.cfg.Fee) - p.Extra
+			h.Cheaper, h.Best = a.cheaper(&p, a.st[p.ID])
+		}
 		wv.Hold = append(wv.Hold, h)
 	}
 	v.Wallet = wv
@@ -217,7 +233,7 @@ func (a *App) favView(f Fav, now time.Time) favView {
 	v.Scanned = true
 	var sales, day []Sale
 	for _, x := range s.sales {
-		if f.Q >= 0 && int(x.V.Q) != f.Q {
+		if !f.fits(x.V) {
 			continue
 		}
 		if x.Time.Age(now) <= 24*time.Hour {
@@ -237,7 +253,7 @@ func (a *App) favView(f Fav, now time.Time) favView {
 	}
 	best := 0.0
 	for _, l := range s.lots {
-		if l.Buyout > 0 && (f.Q < 0 || int(l.V.Q) == f.Q) && (best == 0 || l.Unit() < best) {
+		if l.Buyout > 0 && f.fits(l.V) && (best == 0 || l.Unit() < best) {
 			best = l.Unit()
 			v.Cheapest, v.CheapLot, v.CheapN = int64(l.Unit()), l.Buyout, int(l.Amount)
 		}
@@ -245,6 +261,14 @@ func (a *App) favView(f Fav, now time.Time) favView {
 	if u, ok := favPrice(f, s, now); ok {
 		v.Live = int64(u)
 		v.HitUp = f.Above > 0 && v.Live >= f.Above
+	}
+	if uneven(f.ID) {
+		q := int(usualQ(f, s))
+		for _, p := range []int{0, 5, 10, 15} {
+			if u, ok := favPrice(Fav{ID: f.ID, Q: q, P: p}, s, now); ok {
+				v.Levels = append(v.Levels, level{p, int64(u)})
+			}
+		}
 	}
 	v.Hit = f.Below > 0 && best > 0 && best <= float64(f.Below)
 	return v
@@ -285,11 +309,15 @@ func (a *App) itemPage(ctx context.Context, id string) (*itemPage, error) {
 		return p, nil
 	}
 	a.mu.Unlock()
-	lots, total, err := fetchLots(ctx, m, id, 3)
+	lots, total, err := fetchLots(ctx, m, id, 3, 0)
 	if err != nil {
 		return nil, err
 	}
-	sales, _, err := fetchSales(ctx, m, id, 30, 5)
+	pages := 5
+	if uneven(id) {
+		pages = 10 // продажи делятся на качество и заточку, поэтому берём побольше
+	}
+	sales, _, err := fetchSales(ctx, m, id, 30, pages)
 	if err != nil {
 		return nil, err
 	}
@@ -524,6 +552,12 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		defer a.stop("")
 	case "own":
 		msg, err = a.own(in.ID, in.Q, in.P, in.N, in.Price, in.Goal)
+	case "cost":
+		err = a.setCost(in.N, in.Price)
+	case "unlist":
+		err = a.takeDown(in.N)
+	case "unsell":
+		err = a.unsell(in.N)
 	case "goal":
 		err = a.setGoal(in.N, in.Goal)
 	case "farmhide":
@@ -531,7 +565,7 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 	case "ban":
 		err = a.ban(in.ID, in.On)
 	case "fav":
-		err = a.setFav(in.ID, in.On, in.Q, in.Below, in.Above)
+		err = a.setFav(in.ID, in.On, in.Q, in.P, in.Below, in.Above)
 	default:
 		http.NotFound(w, r)
 		return

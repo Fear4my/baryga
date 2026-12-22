@@ -144,6 +144,13 @@ func isGear(cat string) bool {
 	return cat == "weapon" || cat == "armor" || cat == "attach" || cat == "bags"
 }
 
+// uneven это предметы, которые бывают заточенными: под одним названием
+// на аукционе лежат вещи с разной ценой.
+func uneven(id string) bool {
+	cat := catOf(id)
+	return cat == "art" || cat == "weapon" || cat == "armor"
+}
+
 const (
 	pageSize    = 200 // сколько записей просим за раз
 	defaultPage = 20  // сколько приходит, если аукцион не послушал просьбу

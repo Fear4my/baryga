@@ -69,8 +69,10 @@ func moneyLine(r *rand.Rand, sum int64, h, zoom float64, word bool) *image.RGBA 
 	w, rows := int(h)+2, int(h*1.3)
 	buf := make([]float64, w*rows)
 	for i, c := range s {
-		px, py := int(math.Floor(x)), int(y0)-1
-		drawDigit(int(c-'0'), x, y0, h, px, py, w, rows, buf)
+		// Игра ставит каждую цифру не совсем ровно.
+		at := x + (r.Float64()-.5)*.8
+		px, py := int(math.Floor(at)), int(y0)-1
+		drawDigit(int(c-'0'), at, y0, h, px, py, w, rows, buf)
 		for j, v := range buf {
 			if v > 0 {
 				a, b := px+j%w, py+j/w
@@ -145,8 +147,10 @@ func openPicture(t *testing.T, path string) *image.RGBA {
 
 // Куски настоящего экрана: строка с деньгами и числа со всеми десятью цифрами.
 func TestRealScreen(t *testing.T) {
-	if sum, _, saw := readMoney(openPicture(t, "testdata/line.png")); saw != sawMoney || sum != 357177 {
-		t.Fatal("настоящая строка", sum, saw)
+	for file, want := range map[string]int64{"line": 357177, "line2": 1282656} {
+		if sum, _, saw := readMoney(openPicture(t, "testdata/"+file+".png")); saw != sawMoney || sum != want {
+			t.Fatal("настоящая строка", want, sum, saw)
+		}
 	}
 	l := toLum(openPicture(t, "testdata/numbers.png"))
 	list, err := os.ReadFile("testdata/numbers.txt")

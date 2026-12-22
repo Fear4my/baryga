@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"testing"
 	"time"
@@ -54,7 +55,7 @@ func TestRankFilter(t *testing.T) {
 	// За чем следишь сам, то видно всегда, пока не попросил спрятать предмет.
 	trash := pickItem(t, "bags", "default")
 	a.st = map[string]*itemState{}
-	if a.setFav(trash, true, -1, 0, 0) != nil || !a.wanted(d(trash, -1)) {
+	if a.setFav(trash, true, -1, -1, 0, 0) != nil || !a.wanted(d(trash, -1)) {
 		t.Error("избранное спряталось")
 	}
 	if a.ban(trash, true) != nil || a.wanted(d(trash, -1)) {
@@ -169,7 +170,7 @@ func TestPriceRise(t *testing.T) {
 	a.sell(2, 5)
 
 	// «Слежу»: сообщить, если дороже.
-	a.setFav(id, true, -1, 0, 1400000)
+	a.setFav(id, true, -1, -1, 0, 1400000)
 	step(1300000, 0)
 	step(1450000, 1)
 	step(1450000, 0)
@@ -188,5 +189,33 @@ func TestAlertPicture(t *testing.T) {
 				t.Error(h, img.Rect)
 			}
 		}
+	}
+}
+
+// Заточенный артефакт стоит в разы дороже, цены смешивать нельзя.
+func TestLevels(t *testing.T) {
+	a, _ := lotsApp(t)
+	id, now := byName(t, "Жар-птица"), time.Now()
+	s := &itemState{id: id, scanned: now, covered: 3}
+	a.st[id] = s
+	for p, price := range map[int16]int64{0: 100000, 10: 300000, 15: 900000} {
+		for i := 0; i < 6; i++ {
+			s.sales = append(s.sales, Sale{Amount: 1, Price: price, Time: stamp(now.Add(-time.Duration(i+1) * time.Hour)), V: Variant{Q: 1, P: p}})
+		}
+		s.lots = append(s.lots, Lot{Amount: 1, Buyout: price + 5, End: stamp(now.Add(time.Hour)), V: Variant{Q: 1, P: p}})
+	}
+	a.setFav(id, true, -1, -1, 0, 0)
+	v := a.favView(a.cfg.Favs[0], now)
+	if len(v.Levels) != 3 || v.Levels[1] != (level{10, 300000}) || v.Live != 100000 {
+		t.Errorf("%+v", v)
+	}
+	a.setFav(id, true, 1, 15, 0, 0)
+	if v := a.favView(a.cfg.Favs[0], now); v.Live != 900000 || v.Market != 900000 || v.Cheapest != 900005 {
+		t.Errorf("%+v", v)
+	}
+	// В настройках прошлых версий заточки нет: значит, любая.
+	var f Fav
+	if json.Unmarshal([]byte(`{"id":"x","q":2,"below":5}`), &f) != nil || f.P != -1 || f.Q != 2 || f.Below != 5 {
+		t.Errorf("%+v", f)
 	}
 }

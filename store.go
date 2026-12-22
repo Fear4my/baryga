@@ -14,8 +14,23 @@ import (
 type Fav struct {
 	ID    string `json:"id"`
 	Q     int    `json:"q"`     // нужное качество артефакта, -1 любое
+	P     int    `json:"p"`     // нужная заточка, -1 любая
 	Below int64  `json:"below"` // сообщить, если дешевле, за штуку
 	Above int64  `json:"above"` // сообщить, если берут дороже, за штуку
+}
+
+// UnmarshalJSON нужен для старых настроек: заточки в них ещё не было.
+func (f *Fav) UnmarshalJSON(b []byte) error {
+	type plain Fav
+	x := plain{Q: -1, P: -1}
+	err := json.Unmarshal(b, &x)
+	*f = Fav(x)
+	return err
+}
+
+// fits говорит, та ли это вещь, за которой следят.
+func (f Fav) fits(v Variant) bool {
+	return (f.Q < 0 || int(v.Q) == f.Q) && (f.P < 0 || int(v.P) == f.P)
 }
 
 type Purchase struct {
@@ -38,6 +53,16 @@ type Purchase struct {
 	Extra    int64   `json:"extra"` // сколько уйдёт на заточку
 	Goal     int64   `json:"goal"`  // цена за весь лот, о которой просил сказать; 0 значит «реши сам»
 	Told     int64   `json:"told"`  // о какой цене уже сказали
+
+	NoCost bool  `json:"noCost"` // за сколько куплено, неизвестно: вещь увидели в «Моих лотах»
+	List   int64 `json:"list"`   // за сколько стоит на аукционе, 0 если не выставлено
+	ListAt int64 `json:"listAt"` // когда заметили, что выставлено
+	Ends   int64 `json:"ends"`   // когда лот вернётся
+	Exact  bool  `json:"exact"`  // лот нашёлся на аукционе, время точное
+	Live   int64 `json:"live"`   // когда последний раз видели его на аукционе
+	Gone   int64 `json:"gone"`   // когда заметили, что пропал
+	Auto   bool  `json:"auto"`   // продажу Барыга увидел сам
+	Cashed bool  `json:"cashed"` // деньги за неё прибавлены к балансу
 }
 
 // threshold это цена за весь лот, на которой пора дать знать: своя, если её
@@ -50,7 +75,8 @@ func (p *Purchase) threshold() int64 {
 	case p.Goal > 0:
 		return p.Goal
 	}
-	return p.Target + p.Target/10
+	base := max(p.Target, p.List)
+	return base + base/10
 }
 
 type Point struct {
@@ -78,7 +104,7 @@ func (w *Wallet) invested() (s int64) {
 
 func (w *Wallet) earned() (s int64) {
 	for _, p := range w.Purchases {
-		if p.SoldAt != 0 {
+		if p.SoldAt != 0 && !p.NoCost { // не знаем, за сколько куплено, значит не знаем и прибыль
 			s += p.Net - p.Buy
 		}
 	}
@@ -143,6 +169,7 @@ type Config struct {
 	// ReadMoney: смотреть баланс на экране, когда открыт инвентарь
 	ReadMoney bool               `json:"readMoney"`
 	MoneyAt   [6]int             `json:"moneyAt"`   // где на мониторе строка с деньгами и какого он размера
+	LotsAt    [6]int             `json:"lotsAt"`    // то же для списка «Мои лоты»
 	GameClass string             `json:"gameClass"` // по нему узнаём окно игры при следующем запуске
 	Favs      []Fav              `json:"favs"`
 	Wallets   map[string]*Wallet `json:"wallets"`

@@ -37,42 +37,45 @@ type itemState struct {
 }
 
 type App struct {
-	mu       sync.Mutex
-	dir      string
-	apiURL   string
-	cfg      *Config
-	market   Market
-	gen      int // меняется, когда переключается источник цен
-	st       map[string]*itemState
-	order    []string
-	hidden   map[string]bool
-	notified map[string]time.Time
-	alerted  map[string]int64
-	notes    []note
-	alerts   []alert // последние важные сообщения: их видно на странице и поверх игры
-	alertSeq int64
-	fatal    error  // ключ не подходит
-	netErr   string // последняя беда со связью
-	netAt    time.Time
-	lastID   string
-	lastAt   time.Time
-	started  time.Time
-	fresh    int64 // счётчик новых сделок по карману, для звука
-	fats     int64 // счётчик жирных лотов, у них звук свой
-	hookErr  string
-	version  int64
-	subs     map[chan struct{}]bool
-	seenSub  bool
-	lastSub  time.Time
-	lim      *limiter
-	cancel   context.CancelFunc
-	itemTTL  map[string]*itemPage
-	blurry   []byte // картинка строки с деньгами, которую не разобрали; живёт только в памяти
-	blurryAt int64
-	drops    []drop // сколько и когда ушло со счёта, по данным с экрана
-	up       updater
-	over     overlayer   // окошко поверх игры, nil если его нет
-	quit     chan string // сюда приходит просьба закрыться; непустая строка это что запустить вместо себя
+	mu         sync.Mutex
+	dir        string
+	apiURL     string
+	cfg        *Config
+	market     Market
+	gen        int // меняется, когда переключается источник цен
+	st         map[string]*itemState
+	order      []string
+	hidden     map[string]bool
+	notified   map[string]time.Time
+	alerted    map[string]int64
+	notes      []note
+	alerts     []alert // последние важные сообщения: их видно на странице и поверх игры
+	alertSeq   int64
+	fatal      error  // ключ не подходит
+	netErr     string // последняя беда со связью
+	netAt      time.Time
+	lastID     string
+	lastAt     time.Time
+	started    time.Time
+	fresh      int64 // счётчик новых сделок по карману, для звука
+	fats       int64 // счётчик жирных лотов, у них звук свой
+	hookErr    string
+	version    int64
+	subs       map[chan struct{}]bool
+	seenSub    bool
+	lastSub    time.Time
+	lim        *limiter
+	cancel     context.CancelFunc
+	itemTTL    map[string]*itemPage
+	blurry     []byte // картинка строки с деньгами, которую не разобрали; живёт только в памяти
+	blurryAt   int64
+	blurryLots int    // если картинка не о деньгах, а о лотах: сколько строк не разобрали
+	drops      []drop // сколько и когда ушло со счёта, по данным с экрана
+	up         updater
+	lotsMu     sync.Mutex
+	lotShift   time.Duration // насколько часы компьютера расходятся с аукционом
+	over       overlayer     // окошко поверх игры, nil если его нет
+	quit       chan string   // сюда приходит просьба закрыться; непустая строка это что запустить вместо себя
 }
 
 func newApp(dir, apiURL string) *App {
@@ -140,7 +143,7 @@ func (a *App) restart() {
 		for id := range a.held() {
 			m.ensure(id)
 		}
-		for _, id := range slices.Concat(a.cfg.Farm, stashList) {
+		for _, id := range slices.Concat(farmList, stashList) {
 			m.ensure(id)
 		}
 	}
@@ -253,7 +256,7 @@ func (a *App) next() *itemState {
 		favs[f.ID] = true
 	}
 	farm := map[string]bool{}
-	for _, id := range slices.Concat(a.cfg.Farm, stashList) {
+	for _, id := range slices.Concat(farmList, stashList) {
 		farm[id] = a.farmed(id)
 	}
 	cash := int64(0)
@@ -267,14 +270,15 @@ func (a *App) next() *itemState {
 	bestR := 1.0
 	for _, id := range a.order {
 		s := a.st[id]
-		cat := catOf(id)
-		if s.busy || (!favs[id] && !farm[id] && a.skip(id)) || (part && (cat == "art" || cat == "weapon" || cat == "armor")) {
+		if s.busy || (!favs[id] && !farm[id] && a.skip(id)) || (part && uneven(id)) {
 			continue
 		}
 		r := 1.5
 		if s.scanned.IsZero() {
 			if favs[id] {
 				r = 100
+			} else if farm[id] {
+				r = 2 // их немного, а вкладка «Фарм» без них пустая
 			}
 		} else {
 			every := a.interval(s, favs[id], cash)
@@ -337,10 +341,12 @@ func (a *App) worker(ctx context.Context, gen int) {
 	}
 }
 
-func fetchLots(ctx context.Context, m Market, id string, pages int) ([]Lot, int, error) {
+// fetchLots берёт столько страниц, сколько просят, но идёт дальше, пока не
+// дойдёт до цены upTo: лоты приходят от дешёвых к дорогим.
+func fetchLots(ctx context.Context, m Market, id string, pages int, upTo int64) ([]Lot, int, error) {
 	var all []Lot
 	total := 0
-	for p := 0; p < pages; p++ {
+	for p := 0; p < pages || (upTo > 0 && p < 10 && !covers(all, total, upTo)); p++ {
 		l, t, err := m.Lots(ctx, id, len(all))
 		if err != nil {
 			return nil, 0, err
@@ -399,6 +405,10 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int) error {
 	// Длинная история стоит много запросов, поэтому сперва обходим всех по разу.
 	dig := a.wantsDeep(s.id) && time.Since(s.deepAt) > deepTTL && !s.scanned.IsZero()
 	deep, deepAt, deepCov := s.deep, s.deepAt, s.deepCov
+	upTo := int64(0)
+	for _, p := range a.listed(s.id) {
+		upTo = max(upTo, p.List) // свой лот надо увидеть обязательно
+	}
 	a.mu.Unlock()
 
 	lp, hp, histTTL := 2, 2, time.Hour
@@ -411,7 +421,7 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int) error {
 	if held || rise {
 		histTTL = 3 * time.Minute // взлёт видно по свежим продажам, поэтому перечитываем их чаще
 	}
-	lots, total, err := fetchLots(ctx, m, s.id, lp)
+	lots, total, err := fetchLots(ctx, m, s.id, lp, upTo)
 	if errors.Is(err, errNoItem) {
 		a.mu.Lock()
 		s.scanned, s.lots, s.deals = time.Now(), nil, nil
@@ -442,6 +452,11 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int) error {
 		deep, deepAt = slices.Clip(deep), time.Now()
 	}
 	now := time.Now()
+	a.mu.Lock()
+	mine := a.listed(s.id)
+	a.mu.Unlock()
+	whole := lots
+	lots, seen := splitMine(mine, lots)
 	deals := findDeals(s.id, lots, sales, quoteOpts{Now: now, Days: days, Covered: covered, MinSales: minSales}, fee)
 	cheapest := int64(0)
 	for _, l := range lots {
@@ -476,6 +491,9 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int) error {
 	}
 	s.perDay = float64(len(sales)) / math.Max(covered, 1.0/24)
 	a.lastID, a.lastAt = s.id, now
+	if a.settle(s, seen, whole, total, now) {
+		s.histAt, s.scanned = time.Time{}, now.Add(-time.Minute) // лот пропал, проверяем почаще
+	}
 	a.announce(s, old, first)
 	a.bump()
 	return nil
@@ -516,7 +534,7 @@ func (a *App) announce(s *itemState, old map[string]int64, first bool) {
 		}
 		var best *Lot
 		for i, l := range s.lots {
-			if l.Buyout > 0 && (f.Q < 0 || int(l.V.Q) == f.Q) && l.Unit() <= float64(f.Below) && (best == nil || l.Unit() < best.Unit()) {
+			if l.Buyout > 0 && f.fits(l.V) && l.Unit() <= float64(f.Below) && (best == nil || l.Unit() < best.Unit()) {
 				best = &s.lots[i]
 			}
 		}
@@ -638,7 +656,8 @@ func (a *App) checkHeld(s *itemState, now time.Time) {
 			p.Told = 0 // цена вернулась, следующий взлёт снова будет новостью
 			a.save()
 		}
-		net := netOf(total, a.cfg.Fee) - p.Buy - p.Extra
+		got := netOf(total, a.cfg.Fee) - p.Extra
+		net := got - p.Buy
 		if total < p.threshold() || (p.Goal == 0 && net <= 0) {
 			continue
 		}
@@ -652,15 +671,21 @@ func (a *App) checkHeld(s *itemState, now time.Time) {
 		if net < 0 {
 			res, brief = "но это в минус "+money(-net), "в минус "+short(-net)
 		}
-		a.tell(alert{N: p.N, ID: p.ID, Q: p.Q, P: p.P, Head: head, Text: "Выставляй за " + money(total) + ", " + res,
-			Short: "Выставляй за " + short(total) + ", " + brief})
+		if p.NoCost {
+			res, brief = "после комиссии придёт "+money(got), "придёт "+short(got)
+		}
+		do := "Выставляй за "
+		if p.List > 0 {
+			do = "Твой лот за " + short(p.List) + ", а можно за "
+		}
+		a.tell(alert{N: p.N, ID: p.ID, Q: p.Q, P: p.P, Head: head, Text: do + money(total) + ", " + res,
+			Short: do + short(total) + ", " + brief})
 	}
 }
 
-// favPrice это живая цена предмета, за которым следят, за штуку. У брони и
-// оружия смотрим на незаточенные, если их продаётся достаточно.
-func favPrice(f Fav, s *itemState, now time.Time) (float64, bool) {
-	// Разное качество стоит по-разному, поэтому при «любом» берём самое ходовое.
+// usualQ это качество, на которое смотрим. Разное стоит по-разному, поэтому
+// при «любом» берём самое ходовое.
+func usualQ(f Fav, s *itemState) int16 {
 	want, byQ := int16(f.Q), map[int16]int{}
 	if f.Q < 0 {
 		for _, x := range s.sales {
@@ -668,6 +693,16 @@ func favPrice(f Fav, s *itemState, now time.Time) (float64, bool) {
 				want = x.V.Q
 			}
 		}
+	}
+	return want
+}
+
+// favPrice это живая цена предмета, за которым следят, за штуку. Если заточка
+// любая, смотрим на незаточенные, когда их продаётся достаточно.
+func favPrice(f Fav, s *itemState, now time.Time) (float64, bool) {
+	want := usualQ(f, s)
+	if f.P >= 0 {
+		return livePrice(func(v Variant, _ int32) bool { return v.Q == want && int(v.P) == f.P }, s.lots, s.sales, now)
 	}
 	fits := func(v Variant) bool { return v.Q == want }
 	plain := 0
@@ -697,7 +732,7 @@ func (a *App) checkAbove(f Fav, s *itemState, now time.Time) {
 		return
 	}
 	a.alerted[key] = u
-	a.tell(alert{ID: f.ID, Q: f.Q, Head: "Цена взлетела", Text: "Сейчас берут по " + money(u) + " за штуку", Short: "Сейчас берут по " + short(u) + " за штуку"})
+	a.tell(alert{ID: f.ID, Q: f.Q, P: max(f.P, 0), Head: "Цена взлетела", Text: "Сейчас берут по " + money(u) + " за штуку", Short: "Сейчас берут по " + short(u) + " за штуку"})
 }
 
 func (a *App) minProfit() int64 {

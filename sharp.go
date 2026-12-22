@@ -43,7 +43,7 @@ func farmDefault() (out []string) {
 }
 
 func (a *App) farmed(id string) bool {
-	return a.cfg.FarmOn && (slices.Contains(a.cfg.Farm, id) || (a.cfg.StashOn && slices.Contains(stashList, id)))
+	return a.cfg.FarmOn && (slices.Contains(farmList, id) || slices.Contains(stashList, id))
 }
 
 // wantsDeep говорит, что предмету нужна длинная история.
@@ -197,6 +197,7 @@ type farmPrice struct {
 	Now     int64   `json:"now"`
 	Usual   int64   `json:"usual"`
 	Percent float64 `json:"percent"` // насколько сейчас дороже
+	PerDay  float64 `json:"perDay"`  // сколько лотов уходит в день
 }
 
 func farmOf(id string, lots []Lot, sales []Sale, now time.Time) farmPrice {
@@ -273,7 +274,9 @@ func (a *App) farmPrices(ids []string) []farmPrice {
 	out := []farmPrice{}
 	for _, id := range ids {
 		if s := a.st[id]; s != nil && s.farm.Usual > 0 {
-			out = append(out, s.farm)
+			f := s.farm
+			f.PerDay = s.perDay
+			out = append(out, f)
 		}
 	}
 	return out

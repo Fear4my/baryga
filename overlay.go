@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"image"
 	"image/color"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -38,6 +40,7 @@ type overlayModel struct {
 	tab    int    // какая вкладка открыта
 	sel    string // выбранный лот
 	top    int    // с какой строки показываем
+	skip   int    // сколько строк пролистали в «Фарме» и «Продать»
 	copied bool
 	note   string // короткое сообщение внизу
 }
@@ -45,6 +48,7 @@ type overlayModel struct {
 const (
 	tabBuy = iota
 	tabSharp
+	tabFarm
 	tabSell
 )
 
@@ -86,6 +90,46 @@ func (m *overlayModel) buyable() []Deal {
 	return append(fat, rest...)
 }
 
+// farming это то, что сейчас выгоднее всего фармить и лутать.
+func (m *overlayModel) farming() (out []farmTip) {
+	for _, f := range m.st.FarmAll {
+		out = append(out, farmTip{farmPrice: f})
+	}
+	for _, f := range m.st.Stash {
+		out = append(out, farmTip{farmPrice: f, Stash: true})
+	}
+	slices.SortStableFunc(out, func(a, b farmTip) int { return cmp.Compare(b.Percent, a.Percent) })
+	return
+}
+
+// page отрезает от списка то, что помещается в окошко, начиная со skip.
+func page[T any](list []T, skip *int) ([]T, int) {
+	most := overRows + 2
+	*skip = min(max(*skip, 0), max(len(list)-most, 0))
+	list = list[*skip:]
+	if len(list) > most {
+		return list[:most], len(list) - most
+	}
+	return list, 0
+}
+
+// selling это то, что лежит на продажу: сначала ещё не выставленное, потом
+// лоты, которые кто-то перебил, потом остальные.
+func (m *overlayModel) selling() []holding {
+	hold := slices.Clone(m.st.Wallet.Hold)
+	rank := func(p holding) int {
+		switch {
+		case p.List == 0:
+			return 0
+		case p.Cheaper > 0:
+			return 1
+		}
+		return 2
+	}
+	slices.SortStableFunc(hold, func(a, b holding) int { return rank(a) - rank(b) })
+	return hold
+}
+
 func (m *overlayModel) index(ds []Deal) int {
 	for i, d := range ds {
 		if d.Key == m.sel {
@@ -98,7 +142,11 @@ func (m *overlayModel) index(ds []Deal) int {
 // move листает лоты клавишами. Возвращает выбранный.
 func (m *overlayModel) move(step int) *Deal {
 	ds := m.buyable()
-	if m.tab == tabSell || len(ds) == 0 {
+	if m.tab == tabSell || m.tab == tabFarm {
+		m.skip += step
+		return nil
+	}
+	if len(ds) == 0 {
 		return nil
 	}
 	i := m.index(ds)
@@ -187,15 +235,26 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 	if len(shown) > overRows {
 		shown = shown[:overRows]
 	}
-	hold := m.st.Wallet.Hold
-	if len(hold) > overRows+2 {
-		hold = hold[:overRows+2]
+	hold, farm := m.selling(), m.farming()
+	more := 0 // сколько строк осталось ниже
+	if m.tab == tabSell {
+		hold, more = page(hold, &m.skip)
+	} else if m.tab == tabFarm {
+		farm, more = page(farm, &m.skip)
 	}
 
 	h := head + tabs + foot
 	switch {
 	case m.tab == tabSell:
 		h += math.Max(rowH*float64(len(hold)), 96) + 6
+		if more > 0 {
+			h += 26
+		}
+	case m.tab == tabFarm:
+		h += math.Max(rowH*float64(len(farm)), 96) + 6
+		if more > 0 {
+			h += 26
+		}
 	case len(ds) == 0:
 		h += 120
 	default:
@@ -261,12 +320,15 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 	}
 	tab("Купить", m.tab == tabBuy, "tab-buy")
 	tab("Заточить", m.tab == tabSharp, "tab-sharp")
+	tab("Фарм", m.tab == tabFarm, "tab-farm")
 	s := "Продать"
 	if n := len(m.st.Wallet.Hold); n > 0 {
 		s += " " + itoa(int64(n))
 	}
 	tab(s, m.tab == tabSell, "tab-sell")
-	c.right(overW-16, y+20, fmt.Sprintf("%d из %d", m.st.Scanned, m.st.Total), "text", 13, t.dim)
+	if s = fmt.Sprintf("%d из %d", m.st.Scanned, m.st.Total); x+c.width(s, "text", 13) < overW-16 {
+		c.right(overW-16, y+20, s, "text", 13, t.dim)
+	}
 
 	y = head + tabs
 	line := func(y float64) { c.box(14, y, overW-28, 1, 0, t.line) }
@@ -275,11 +337,46 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 		c.box(14, y+46, 42, 3, 1.5, rankOf(id, q))
 		c.icon(16, y+8, 37, id)
 	}
+	mod := "Alt+"
+	if i := strings.LastIndex(m.key, "+"); i > 0 {
+		mod = m.key[:i+1]
+	}
+	below := func(y float64) {
+		if more > 0 {
+			c.text(16, y+20, "Ниже ещё "+itoa(int64(more))+", листай "+mod+"↓", "text", 14, t.dim)
+		}
+	}
 	switch {
+	case m.tab == tabFarm && len(farm) == 0:
+		c.text(16, y+38, "Считаю, что выгодно фармить.", "bold", 17, t.text)
+		c.text(16, y+62, "Это займёт несколько минут.", "text", 14.5, t.dim)
+	case m.tab == tabFarm:
+		for i, f := range farm {
+			if i > 0 {
+				line(y)
+			}
+			slot(y, f.ID, -1)
+			a := c.right(overW-16, y+27, num(f.Now), "tight", 23, t.cash)
+			g, col := fmt.Sprintf("+%.0f%%", f.Percent), t.text
+			if f.Percent < 1 {
+				g, col = "как обычно", t.dim
+			}
+			b := c.right(overW-16, y+44, g, "text", 13.5, col)
+			room := overW - 16 - 68 - math.Max(a, b) - 12
+			c.text(68, y+26, c.fit(nameOf(f.ID), "bold", 16, room), "bold", 16, t.text)
+			sub := "обычно " + short(f.Usual)
+			if f.Stash {
+				sub = "из тайников, " + sub
+			}
+			c.text(68, y+44, c.fit(sub, "text", 14, room), "text", 14, t.dim)
+			zone(1, y, overW-2, rowH, "copy", f.ID)
+			y += rowH
+		}
+		below(y)
 	case m.tab == tabSell && len(hold) == 0:
 		c.text(16, y+38, "Сейчас продавать нечего.", "bold", 17, t.text)
-		c.text(16, y+62, "Нажми «Купил» у лота, и он появится здесь", "text", 14.5, t.dim)
-		c.text(16, y+81, "с ценой, за которую его выставить.", "text", 14.5, t.dim)
+		c.text(16, y+62, "Нажми «Купил» у лота, и он появится здесь.", "text", 14.5, t.dim)
+		c.text(16, y+81, "Или открой «Мои лоты» и нажми "+m.key+" ещё раз.", "text", 14.5, t.dim)
 	case m.tab == tabSell:
 		for i, p := range hold {
 			if i > 0 {
@@ -287,12 +384,18 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 			}
 			slot(y, p.ID, p.Q)
 			total := p.NowUnit * int64(p.Amount)
+			if p.List > 0 {
+				total = p.List
+			}
 			gain := p.NowNet - p.Buy
 			a := c.right(overW-16, y+27, num(total), "tight", 23, t.cash)
 			col := t.dim
 			g := "чистыми +" + short(gain)
 			if gain < 0 {
 				g, col = "в минус "+strings.TrimPrefix(short(gain), "−"), t.bad
+			}
+			if p.NoCost {
+				g, col = "придёт "+short(p.NowNet), t.dim
 			}
 			b := c.right(overW-16, y+44, g, "text", 13.5, col)
 			room := overW - 16 - 68 - math.Max(a, b) - 12
@@ -301,13 +404,28 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 			if sub != "" {
 				sub += ", "
 			}
-			if p.Told > 0 {
-				sub = "цена взлетела, " + sub
+			switch {
+			case p.List > 0 && p.Cheaper > 0:
+				sub = "дешевле тебя " + itoa(int64(p.Cheaper)) + ", от " + short(p.Best*int64(p.Amount))
+				col = t.bad
+			case p.List > 0 && p.Ends > 0:
+				sub, col = sub+"стоит ещё "+leftText(p.Ends-m.st.Now), t.dim
+			case p.List > 0:
+				sub, col = sub+"стоит на аукционе", t.dim
+			default:
+				col = t.dim
+				if p.Told > 0 {
+					sub = "цена взлетела, " + sub
+				}
+				if !p.NoCost {
+					sub += "взял за " + short(p.Buy)
+				}
 			}
-			c.text(68, y+44, c.fit(sub+"взял за "+short(p.Buy), "text", 14, room), "text", 14, t.dim)
+			c.text(68, y+44, c.fit(strings.TrimSuffix(sub, ", "), "text", 14, room), "text", 14, col)
 			zone(1, y, overW-2, rowH, "copy", p.ID)
 			y += rowH
 		}
+		below(y)
 	case len(ds) == 0:
 		a, b1, b2 := "Ищу, что тебе по карману", "Как только найду, лот появится здесь.", ""
 		if !m.st.Wallet.Known {
@@ -380,12 +498,6 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 	if m.note != "" {
 		c.text(16, y+23, c.fit(m.note, "bold", 14, overW-32), "bold", 14, t.text)
 	} else {
-		mod := ""
-		if i := strings.LastIndex(m.key, "+"); i > 0 {
-			mod = m.key[:i+1]
-		} else {
-			mod = "Alt+"
-		}
 		c.text(16, y+23, m.key+" спрятать, "+mod+"↑↓ листать", "text", 13.5, t.dim)
 		w := c.width("Открыть страницу", "bold", 13.5)
 		c.text(overW-16-w, y+23, "Открыть страницу", "bold", 13.5, t.text)
@@ -506,11 +618,17 @@ func drawAlert(al alert, paint string, scale float64) (*image.RGBA, []hit) {
 	c.box(1.5, 1.5, overW-3, h-3, 8, t.wall)
 	c.box(14, 21, 50, 50, 4, t.deep)
 	c.box(14, 68, 50, 3, 1.5, rankOf(al.ID, al.Q))
-	c.icon(17, 23, 44, al.ID)
-	room := float64(overW - 78 - 16)
-	c.text(78, 31, al.Head, "tight", 24, t.cash)
-	c.text(78, 53, c.fit(fullName(al.ID, Variant{Q: int16(al.Q), P: int16(al.P)}, al.Amount), "bold", 16, room), "bold", 16, t.text)
-	c.text(78, 75, c.fit(al.Short, "text", 14.5, room), "text", 14.5, t.text)
+	if al.ID == "" { // сообщение не о предмете
+		c.text(29, 58, "Б", "tight", 34, t.cash)
+		c.text(78, 40, al.Head, "tight", 24, t.cash)
+		c.text(78, 65, c.fit(al.Short, "bold", 16, overW-78-16), "bold", 16, t.text)
+	} else {
+		c.icon(17, 23, 44, al.ID)
+		room := float64(overW - 78 - 16)
+		c.text(78, 31, al.Head, "tight", 24, t.cash)
+		c.text(78, 53, c.fit(fullName(al.ID, Variant{Q: int16(al.Q), P: int16(al.P)}, al.Amount), "bold", 16, room), "bold", 16, t.text)
+		c.text(78, 75, c.fit(al.Short, "text", 14.5, room), "text", 14.5, t.text)
+	}
 	c.text(overW-31, 32, "×", "text", 26, t.dim)
 	px := func(v float64) int { return int(v * scale) }
 	return c.img, []hit{{image.Rect(0, 0, px(overW), px(h)), "pop-open", ""}, {image.Rect(px(overW-44), 0, px(overW), px(44)), "pop-hide", ""}}
