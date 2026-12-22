@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -117,6 +118,8 @@ type overlayWin struct {
 	page func()
 	done chan struct{}
 
+	alive atomic.Int64 // когда окошко последний раз подавало признаки жизни
+
 	mu   sync.Mutex
 	hwnd uintptr
 	err  string
@@ -171,7 +174,29 @@ func startOverlay(a *App, page func()) overlayer {
 	if !<-ready {
 		return nil
 	}
+	o.alive.Store(time.Now().UnixMilli())
+	go o.watch()
 	return o
+}
+
+// watch следит, живо ли окошко. Если оно молчит, в журнал попадёт, чем оно
+// было занято: без этого такую поломку на чужом компьютере не найти.
+func (o *overlayWin) watch() {
+	for {
+		select {
+		case <-o.done:
+			return
+		case <-time.After(5 * time.Second):
+		}
+		if quiet := time.Since(time.UnixMilli(o.alive.Load())); quiet > 15*time.Second {
+			b := make([]byte, 1<<18)
+			logf("окошко не отвечает уже %v:\n%s", quiet.Round(time.Second), b[:runtime.Stack(b, true)])
+			for time.Since(time.UnixMilli(o.alive.Load())) > 15*time.Second {
+				time.Sleep(time.Second)
+			}
+			logf("окошко снова отвечает")
+		}
+	}
 }
 
 func (o *overlayWin) problem() string {
@@ -807,6 +832,7 @@ func playWAV(b []byte) {
 }
 
 func (o *overlayWin) tick() {
+	o.alive.Store(time.Now().UnixMilli())
 	o.takeMoney()
 	o.peekMoney()
 	o.app.mu.Lock()
