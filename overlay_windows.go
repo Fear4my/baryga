@@ -22,6 +22,7 @@ var (
 	shell32  = syscall.NewLazyDLL("shell32.dll")
 	kernel32 = syscall.NewLazyDLL("kernel32.dll")
 	shcore   = syscall.NewLazyDLL("shcore.dll")
+	dwmapi   = syscall.NewLazyDLL("dwmapi.dll")
 )
 
 func call(d *syscall.LazyDLL, name string, a ...uintptr) uintptr {
@@ -136,6 +137,7 @@ type overlayWin struct {
 	version    int64
 	drawn      time.Time
 	fresh      int64
+	fats       int64
 	beeped     time.Time
 	taskbarMsg uint32
 
@@ -219,7 +221,7 @@ func (o *overlayWin) loop(ready chan bool) {
 	o.mu.Unlock()
 	o.taskbarMsg = uint32(call(user32, "RegisterWindowMessageW", uintptr(unsafe.Pointer(utf16("TaskbarCreated")))))
 	o.app.mu.Lock()
-	o.fresh, o.seen = o.app.fresh, o.app.alertSeq
+	o.fresh, o.fats, o.seen = o.app.fresh, o.app.fats, o.app.alertSeq
 	o.app.mu.Unlock()
 	o.setup()
 	call(user32, "SetTimer", h, 1, 500, 0)
@@ -427,7 +429,12 @@ func (o *overlayWin) put() {
 }
 
 func (o *overlayWin) show() {
-	o.popUntil = time.Time{}
+	if !o.popUntil.IsZero() {
+		// Сообщение могло закрыть собой деньги: убираем и ждём, пока экран обновится.
+		o.unpop()
+		call(dwmapi, "DwmFlush")
+		time.Sleep(60 * time.Millisecond)
+	}
 	o.place()
 	o.scanMoney() // пока окошко ещё не закрыло собой инвентарь
 	o.shown, o.m.top, o.m.copied, o.m.note, o.m.sel = true, 0, false, "", ""
@@ -542,6 +549,9 @@ func (o *overlayWin) act(h hit) {
 	case "pop-open":
 		o.m.sell = o.popped.N > 0
 		o.show()
+		if o.popped.Key != "" {
+			o.act(hit{action: "pick", arg: o.popped.Key})
+		}
 		return
 	case "hide":
 		o.hide()
@@ -781,12 +791,28 @@ func (o *overlayWin) takeMoney() {
 	}
 }
 
+var winmm = syscall.NewLazyDLL("winmm.dll")
+
+// playWAV играет звук из памяти, не дожидаясь конца. b должен жить, пока он звучит.
+func playWAV(b []byte) {
+	call(winmm, "PlaySoundW", uintptr(unsafe.Pointer(&b[0])), 0, 0x1|0x2|0x4)
+}
+
 func (o *overlayWin) tick() {
 	o.takeMoney()
 	o.peekMoney()
 	o.app.mu.Lock()
 	fresh, tabs, sound := o.app.fresh, len(o.app.subs), o.app.cfg.Sound
+	fats, name := o.app.fats, o.app.cfg.FatSound
 	o.app.mu.Unlock()
+	// О жирном лоте звучим сами, даже если вкладка открыта: из игры её может быть не слышно.
+	if fats != o.fats {
+		if sound && o.on {
+			playWAV(fatSound(name))
+			o.beeped = time.Now()
+		}
+		o.fats = fats
+	}
 	// Вкладка пищит сама. Если её нет, пищим мы.
 	if fresh != o.fresh && o.on {
 		if tabs == 0 && sound && time.Since(o.beeped) > 15*time.Second {

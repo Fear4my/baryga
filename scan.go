@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"math/rand"
 	"slices"
@@ -52,6 +53,7 @@ type App struct {
 	lastAt   time.Time
 	started  time.Time
 	fresh    int64 // счётчик новых сделок по карману, для звука
+	fats     int64 // счётчик жирных лотов, у них звук свой
 	hookErr  string
 	version  int64
 	subs     map[chan struct{}]bool
@@ -456,7 +458,14 @@ func (a *App) announce(s *itemState, old map[string]int64, first bool) {
 		}
 		a.notified[d.Key] = time.Now()
 		a.fresh++
+		d.Fat = a.fat(d)
 		a.notes = append(a.notes, note{deal: &d})
+		if d.Fat && a.cfg.FatOn {
+			a.fats++
+			a.show(alert{Key: d.Key, ID: d.ID, Q: d.Q, P: d.P, Amount: d.Amount, Head: "Жирный лот",
+				Text:  fmt.Sprintf("Купи за %s, чистыми выйдет +%s, это %.0f%%", money(d.Buy), money(d.Profit), d.Percent),
+				Short: fmt.Sprintf("Купи за %s, чистыми +%s (%.0f%%)", short(d.Buy), short(d.Profit), d.Percent)})
+		}
 	}
 	now := time.Now()
 	a.checkHeld(s, now)
@@ -490,11 +499,25 @@ func (a *App) announce(s *itemState, old map[string]int64, first bool) {
 	}
 }
 
+// fat решает, жирный ли лот. Хорошо должно быть сразу во всём: и проценты, и
+// рубли, и цена точная, и продаётся не дольше суток.
+func (a *App) fat(d Deal) bool {
+	return d.Percent >= a.cfg.FatPercent && d.Profit >= a.fatProfit() && !d.Rough && d.Hours <= 24
+}
+
+func (a *App) fatProfit() int64 {
+	if a.cfg.FatProfit > 0 {
+		return a.cfg.FatProfit
+	}
+	return autoFatProfit(a.spendable(), a.wallet().Known)
+}
+
 // alert это сообщение, которое нельзя пропустить: о цене на купленное
 // или на то, за чем человек следит.
 type alert struct {
 	Seq   int64  `json:"seq"`
-	N     int64  `json:"n"` // номер покупки, 0 если это «слежу»
+	N     int64  `json:"n"`   // номер покупки, если это о ней
+	Key   string `json:"key"` // лот, если это о лоте
 	ID    string `json:"id"`
 	Q     int    `json:"q"`
 	P     int    `json:"p"`
@@ -502,18 +525,25 @@ type alert struct {
 	Head  string `json:"head"`
 	Text  string `json:"text"`
 	Short string `json:"-"` // то же самое покороче, для окошка поверх игры
+
+	Amount int `json:"amount"`
 }
 
 // tell разносит сообщение повсюду: на страницу, поверх игры и в Дискорд.
 func (a *App) tell(al alert) {
+	a.show(al)
+	a.fresh++
+	a.notes = append(a.notes, note{id: al.ID, v: Variant{Q: int16(al.Q), P: int16(al.P)}, watch: al.Head + ". " + al.Text})
+}
+
+// show показывает сообщение на странице и поверх игры.
+func (a *App) show(al alert) {
 	a.alertSeq++
 	al.Seq, al.At = a.alertSeq, time.Now().UnixMilli()
 	a.alerts = append(a.alerts, al)
 	if len(a.alerts) > 20 {
 		a.alerts = a.alerts[len(a.alerts)-20:]
 	}
-	a.fresh++
-	a.notes = append(a.notes, note{id: al.ID, v: Variant{Q: int16(al.Q), P: int16(al.P)}, watch: al.Head + ". " + al.Text})
 }
 
 // nowUnit это цена за штуку, по которой купленное стоит выставлять сейчас.

@@ -78,8 +78,12 @@ func dealEmbed(d Deal) card {
 	if d.Amount > 1 {
 		sell += "\nпо " + money(d.SellUnit) + " за штуку"
 	}
+	name := fullName(d.ID, Variant{Q: int16(d.Q), P: int16(d.P)}, d.Amount)
+	if d.Fat {
+		name = "Жирный лот: " + name
+	}
 	e := card{
-		"title": fullName(d.ID, Variant{Q: int16(d.Q), P: int16(d.P)}, d.Amount),
+		"title": name,
 		"color": 0xFFD24A,
 		"fields": []card{
 			{"name": "Купить", "value": money(d.Buy), "inline": true},

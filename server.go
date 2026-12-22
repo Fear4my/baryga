@@ -32,6 +32,8 @@ type stateView struct {
 	LastID  string         `json:"lastId"`
 	LastAt  int64          `json:"lastAt"`
 	Fresh   int64          `json:"fresh"`
+	Fats    int64          `json:"fats"`
+	FatP    int64          `json:"fatProfitNow"`
 	MinP    int64          `json:"minProfitNow"`
 	Spend   int64          `json:"spendable"`
 	Deals   []Deal         `json:"deals"`
@@ -82,7 +84,7 @@ func (a *App) view() stateView {
 	now := time.Now()
 	w := a.wallet()
 	v := stateView{App: appVersion, Version: a.version, Demo: a.market.Demo(), NetErr: a.netErr, HookErr: a.hookErr,
-		LastID: a.lastID, LastAt: a.lastAt.UnixMilli(), Fresh: a.fresh, MinP: a.minProfit(),
+		LastID: a.lastID, LastAt: a.lastAt.UnixMilli(), Fresh: a.fresh, Fats: a.fats, FatP: a.fatProfit(), MinP: a.minProfit(),
 		Spend: a.spendable(), Now: now.UnixMilli(), Update: a.up.view(), Deals: []Deal{}, Favs: []favView{}, Alerts: append([]alert{}, a.alerts...), Blurry: a.blurryAt}
 	switch {
 	case errors.Is(a.fatal, errKey):
@@ -110,6 +112,7 @@ func (a *App) view() stateView {
 				continue
 			}
 			d.Afford = !w.Known || d.Buy <= v.Spend
+			d.Fat = a.fat(d)
 			all = append(all, d)
 		}
 	}
@@ -132,6 +135,9 @@ func (a *App) view() stateView {
 		}
 		if all[i].Afford != all[j].Afford {
 			return all[i].Afford
+		}
+		if all[i].Fat != all[j].Fat {
+			return all[i].Fat
 		}
 		return score(all[i]) > score(all[j])
 	})
@@ -168,7 +174,7 @@ func (a *App) view() stateView {
 	v.Config = map[string]any{"region": c.Region, "clientId": c.ClientID, "hasSecret": c.Secret != "",
 		"hasWebhook": c.Webhook != "", "discordOn": c.DiscordOn, "minPercent": c.MinPercent, "minProfit": c.MinProfit,
 		"auto": c.Auto, "either": c.Either, "fee": c.Fee, "reserve": c.Reserve, "days": c.Days, "minSales": c.MinSales,
-		"off": append([]string{}, c.Off...), "gearRanks": append([]string{}, c.GearRanks...), "artRanks": append([]string{}, c.ArtRanks...), "banned": append([]string{}, c.Banned...), "paint": c.Paint, "sound": c.Sound, "paused": c.Paused, "background": c.Background, "copy": c.Copy,
+		"off": append([]string{}, c.Off...), "gearRanks": append([]string{}, c.GearRanks...), "artRanks": append([]string{}, c.ArtRanks...), "banned": append([]string{}, c.Banned...), "paint": c.Paint, "sound": c.Sound, "fatOn": c.FatOn, "fatPercent": c.FatPercent, "fatProfit": c.FatProfit, "fatSound": c.FatSound, "paused": c.Paused, "background": c.Background, "copy": c.Copy,
 		"hasOverlay": a.over != nil, "overlay": c.Overlay, "overlayKey": c.OverlayKey, "overlayZoom": c.OverlayZoom, "overlayKeys": overlayKeys, "readMoney": c.ReadMoney, "overlayErr": ""}
 	if a.over != nil {
 		v.Config["overlayErr"] = a.over.problem()
@@ -406,6 +412,9 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 			reply(w, a.view())
 		case "events":
 			s.events(w, r)
+		case "sound":
+			w.Header().Set("Content-Type", "audio/wav")
+			w.Write(fatSound(r.URL.Query().Get("name")))
 		case "blurry":
 			a.mu.Lock()
 			b := a.blurry

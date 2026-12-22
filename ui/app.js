@@ -73,18 +73,18 @@ async function post(name, body) {
 }
 let updating = false, skipped = '';
 let toastT;
-function toast(text, undo, bad, long) {
+function toast(text, undo, bad, long, label) {
   const t = $('#toast');
   t.innerHTML = '<span>' + esc(text) + '</span>';
   t.className = 'on' + (bad ? ' bad' : '');
   if (undo) {
     const b = document.createElement('button');
-    b.className = 'link'; b.textContent = 'Отменить';
+    b.className = 'link'; b.textContent = label || 'Отменить';
     b.onclick = () => { t.className = ''; undo(); };
     t.append(b);
   }
   clearTimeout(toastT);
-  toastT = setTimeout(() => { t.className = ''; }, undo ? 8000 : long ? 15000 : bad ? 6000 : 3500);
+  toastT = setTimeout(() => { t.className = ''; }, long ? 15000 : undo ? 8000 : bad ? 6000 : 3500);
 }
 async function act(fn) { try { await fn(); } catch (e) { toast(e.message, null, true); } }
 
@@ -103,8 +103,16 @@ function beep() {
   } catch (e) { /* без звука тоже можно */ }
 }
 
+const FATS = { kassa: 'Касса', monety: 'Монеты', fanfara: 'Фанфары', gong: 'Гонг' };
+let fatAudio;
+function fatPlay(name) {
+  if (fatAudio) fatAudio.pause();
+  fatAudio = new Audio('/api/sound?name=' + name);
+  return fatAudio.play().catch(() => beep());
+}
+
 // ---------- обновление ----------
-let loading = false, again = false, lastBeep = 0, lost = '', lastAlert = null, es = null, hiddenAt = 0, retry = 0;
+let loading = false, again = false, lastBeep = 0, lost = '', lastAlert = null, lastFat = null, es = null, hiddenAt = 0, retry = 0;
 function connect() {
   if (es && es.readyState !== 2) return;
   if (es) es.close();
@@ -124,13 +132,16 @@ async function refresh() {
       S = await r.json();
       if (was && was !== S.app) return location.reload(); // программа обновилась
       lost = ''; connect();
+      const own = S.config.hasOverlay && S.config.overlay; // тогда о жирном лоте программа звучит сама
+      if (lastFat !== null && S.fats > lastFat && S.config.sound) { lastBeep = Date.now(); if (!own) fatPlay(S.config.fatSound); }
+      lastFat = S.fats;
       if (lastFresh !== null && S.fresh > lastFresh && S.config.sound && Date.now() - lastBeep > 15000) { lastBeep = Date.now(); beep(); }
       lastFresh = S.fresh;
       if (lastAlert === null) lastAlert = Math.max(0, ...S.alerts.map(a => a.seq));
       const news = S.alerts.filter(a => a.seq > lastAlert);
       if (news.length && !document.hidden) {
         const a = news[news.length - 1]; lastAlert = a.seq;
-        toast(`${nameOf(a.id)}: ${a.head.toLowerCase()}. ${a.text}`, null, false, true);
+        toast(`${nameOf(a.id)}: ${a.head.toLowerCase()}. ${a.text}`, a.key ? () => { sel = a.key; chosen = true; F.q = F.cat = ''; go('deals'); const r = main.querySelector('.row[aria-pressed=true]'); if (r) r.scrollIntoView({ block: 'center' }); } : null, false, true, 'Показать');
       }
       if (!document.hidden) paint();
     }
@@ -204,7 +215,7 @@ function row(d) {
   const miss = d.buy - S.spendable;
   return `<button class="row${far ? ' far' : ''}" data-key="${esc(d.key)}" aria-pressed="${sel === d.key}">
     ${slot(d.id, d.q)}
-    <span><span class="name">${esc(nameOf(d.id))}</span><br><span class="sub">${esc(subOf(d)) || CATS[(byId[d.id] || {}).c] || ''}</span></span>
+    <span><span class="name">${esc(nameOf(d.id))}</span><br>${d.fat ? '<b class="fat">жирный</b>' : ''}<span class="sub">${esc(subOf(d)) || CATS[(byId[d.id] || {}).c] || ''}</span></span>
     <span class="r num">${short(d.buy)}${far ? `<br><span class="sub">ещё ${short(miss)}</span>` : ''}</span>
     <span class="r num">${short(d.sellTotal)}</span>
     <span class="r"><span class="win">+${short(d.profit)}</span><br><span class="sub num">${pct(d.percent)}</span></span>
@@ -232,8 +243,9 @@ function paintDeals() {
   const rk = S.config.gearRanks.join();
   if ($('#franks').dataset.v !== rk) { $('#franks').dataset.v = rk; $('#franks').innerHTML = rankChips('gearRanks', S.config.gearRanks, 'Какое снаряжение показывать'); }
   const all = filtered(), known = S.wallet.known;
-  const plan = all.filter(d => d.plan), can = all.filter(d => d.afford && !d.plan), far = all.filter(d => !d.afford);
+  const plan = all.filter(d => d.plan), fat = all.filter(d => d.fat && d.afford && !d.plan), can = all.filter(d => d.afford && !d.plan && !d.fat), far = all.filter(d => !d.afford);
   let h = '';
+  if (fat.length) h += '<div class="group"><h2>Жирные лоты</h2><p>Тут хорошо и в процентах, и в рублях.</p></div>' + fat.map(row).join('');
   if (plan.length) {
     const cost = plan.reduce((s, d) => s + d.buy, 0), win = plan.reduce((s, d) => s + d.profit, 0);
     h += `<div class="group"><h2>Бери сейчас</h2><p>${plan.length} ${plural(plan.length, 'лот', 'лота', 'лотов')} за <strong>${rub(cost)}</strong>. Когда продашь, вернётся ${rub(cost + win)}, чистыми <strong>${plus(win)}</strong>.</p></div>` + plan.map(row).join('');
@@ -241,12 +253,12 @@ function paintDeals() {
   if (!known) h += '<div class="group"><h2>Сколько у тебя денег?</h2><p>Впиши баланс, и я отберу лоты, которые ты потянешь.' + (S.config.hasOverlay && S.config.overlay && S.config.readMoney ? ' Или открой в игре инвентарь и нажми ' + S.config.overlayKey + ', я увижу сам.' : '') + ' <button class="link" data-act="cash">Вписать</button></p></div>';
   if (can.length) h += `<div class="group"><h2>${known ? plan.length ? 'Тоже по карману' : 'По карману' : 'Выгодные лоты'}</h2></div>` + can.map(row).join('');
   if (far.length) {
-    const open = showFar || (!plan.length && !can.length);
+    const open = showFar || (!plan.length && !can.length && !fat.length);
     const list = F.sort === 'best' ? far.slice().sort((a, b) => a.buy - b.buy) : far;
     h += `<div class="group"><h2>Пока не потянуть</h2><p>${far.length} ${plural(far.length, 'лот дороже', 'лота дороже', 'лотов дороже')}, чем есть на закупку. Ближе всего к тебе те, что сверху.</p></div>` +
       (open ? list.map(row).join('') : `<div class="more"><button class="btn sec" data-act="far">Показать</button></div>`);
   }
-  if (known && !plan.length && !can.length && !F.q && !F.cat) {
+  if (known && !plan.length && !can.length && !fat.length && !F.q && !F.cat) {
     const near = far.slice().sort((a, b) => a.buy - b.buy)[0];
     const start = S.scanned < S.total * .3;
     h = `<div class="empty"><h2>${start ? 'Ищу, что тебе по карману' : 'Пока ничего по карману'}</h2>
@@ -268,7 +280,7 @@ function paintDeals() {
   const lost = !S.deals.some(d => d.key === sel);
   if (lost || (!chosen && innerWidth > 900 && !$('#side').matches(':hover'))) {
     chosen = false;
-    if (innerWidth > 900) sel = (plan[0] || can[0] || far[0] || {}).key || null; else sel = null;
+    if (innerWidth > 900) sel = (fat[0] || plan[0] || can[0] || far[0] || {}).key || null; else sel = null;
     list.querySelectorAll('.row').forEach(r => r.setAttribute('aria-pressed', r.dataset.key === sel));
   }
   paintCheck();
@@ -414,6 +426,12 @@ function setupHTML() {
     ${tick('auto', c.auto, `Подбирать минимум в рублях под мой баланс, сейчас это ${rub(S.minProfitNow)}`)}
     ${c.auto ? '' : `<div class="f"><label for="mr">Прибыль от</label><input class="in" id="mr" data-n="minProfit" value="${num(c.minProfit)}"><span>₽</span></div>`}
     ${tick('either', c.either, 'Хватит чего-то одного: или процента, или рублей')}</div></div>
+  <div class="set"><h2>Жирный лот</h2><div class="body">
+    <p class="dim">Жирный это когда хорошо сразу и в процентах, и в рублях, цена точная, а продаётся вещь не дольше суток.</p>
+    ${tick('fatOn', c.fatOn, 'Отдельный звук и сообщение' + (c.hasOverlay ? ' поверх игры' : ''))}
+    <div class="f"><label for="fp">Прибыль от</label><input class="in" id="fp" data-n="fatPercent" value="${dec(c.fatPercent, 1)}"><span>% и сразу от</span><input class="in" aria-label="Прибыль от, рублей" data-n="fatProfit" value="${c.fatProfit ? num(c.fatProfit) : ''}" placeholder="${num(S.fatProfitNow)}"><span>₽</span></div>
+    <p class="dim">${c.fatProfit ? 'Сотри рубли, и я буду подбирать их под твой баланс.' : `Рубли подбираю под твой баланс, сейчас это ${rub(S.fatProfitNow)}. Можно вписать свои.`}</p>
+    <div class="f"><label for="fs">Звук</label><select class="in" id="fs" data-fs>${Object.entries(FATS).map(([k, v]) => `<option value="${k}"${c.fatSound === k ? ' selected' : ''}>${v}</option>`).join('')}</select><button class="btn sec" data-act="fatplay">Послушать</button></div>${c.sound ? '' : '<p class="err">Сейчас звук выключен. Включить можно внизу страницы.</p>'}</div></div>
   <div class="set"><h2>Деньги</h2><div class="body">
     <div class="f"><label for="rs">Не тратить на закупку</label><input class="in" id="rs" data-n="reserve" value="${dec(c.reserve, 1)}"><span>% баланса</span></div><p class="dim">За выставление лота игра берёт взнос, поэтому выходить в полный ноль нельзя.</p>
     <div class="f"><label for="fe">Комиссия аукциона</label><input class="in" id="fe" data-n="fee" value="${dec(c.fee, 1)}"><span>% с продажи</span></div></div></div>
@@ -598,6 +616,7 @@ document.addEventListener('click', e => {
     keyback: () => { keyEdit = false; paintPage(); },
     keydrop: () => act(async () => { toast(await post('key', { region: S.config.region })); await refresh(); paintPage(); }),
     hookdrop: () => act(async () => { toast(await post('webhook', { webhook: '' })); await refresh(); paintPage(); }),
+    fatplay: () => fatPlay($('#fs').value),
     sound: () => cfg({ sound: !S.config.sound }).then(() => S.config.sound && beep()),
     pause: () => cfg({ paused: !S.config.paused }),
   }[t.dataset.act];
@@ -642,13 +661,15 @@ document.addEventListener('submit', e => {
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.dataset.c) return cfg({ [t.dataset.c]: t.checked }).then(late);
+  if ('fs' in t.dataset) { fatPlay(t.value); return cfg({ fatSound: t.value }); }
+  if (t.dataset.n === 'fatProfit' && !t.value.trim()) return cfg({ fatProfit: 0 });
   if ('oz' in t.dataset) return cfg({ overlayZoom: +t.value });
   if ('ok' in t.dataset) return cfg({ overlayKey: t.value }).then(late);
   if (t.dataset.cat) return cfg({ off: [...main.querySelectorAll('[data-cat]')].filter(x => !x.checked).map(x => x.dataset.cat) });
   if (t.dataset.n) {
     const v = parseMoney(t.value.replace('%', ''));
     const f = parseFloat(t.value.replace(',', '.'));
-    const val = t.dataset.n === 'minProfit' || t.dataset.n === 'minSales' ? v : f;
+    const val = ['minProfit', 'minSales', 'fatProfit'].includes(t.dataset.n) ? v : f;
     if (val === null || Number.isNaN(val)) { toast('Тут нужно число', null, true); return paintPage(); }
     return cfg({ [t.dataset.n]: val });
   }

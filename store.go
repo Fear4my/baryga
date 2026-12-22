@@ -114,6 +114,10 @@ type Config struct {
 	Banned      []string `json:"banned"`    // предметы, которые больше не показывать
 	Paint       string   `json:"paint"`
 	Sound       bool     `json:"sound"`
+	FatOn       bool     `json:"fatOn"`      // отдельно сообщать о жирных лотах
+	FatPercent  float64  `json:"fatPercent"` // от скольких процентов лот жирный
+	FatProfit   int64    `json:"fatProfit"`  // и от скольких рублей, 0 значит «под мой баланс»
+	FatSound    string   `json:"fatSound"`
 	Paused      bool     `json:"paused"`
 	Background  bool     `json:"background"` // работать без открытой вкладки
 	Copy        bool     `json:"copy"`       // копировать имя при выборе лота
@@ -136,7 +140,7 @@ type Config struct {
 
 func defaultConfig() *Config {
 	return &Config{Region: "RU", MinPercent: 10, MinProfit: 5000, Auto: true, Fee: 5, Reserve: 10,
-		Days: 3, MinSales: 5, Paint: "green", Sound: true, DiscordOn: true, Copy: true, Overlay: true, OverlayKey: "Alt+B", OverlayZoom: 100, ReadMoney: true,
+		Days: 3, MinSales: 5, Paint: "green", Sound: true, FatOn: true, FatPercent: 30, FatSound: fatSounds[0], DiscordOn: true, Copy: true, Overlay: true, OverlayKey: "Alt+B", OverlayZoom: 100, ReadMoney: true,
 		GearRanks: []string{"veteran", "master", "legend"}, ArtRanks: slices.Clone(rankOrder), Wallets: map[string]*Wallet{}}
 }
 
@@ -183,6 +187,10 @@ func (c *Config) clamp() {
 	}
 	odd := func(r string) bool { return !slices.Contains(rankOrder, r) }
 	c.GearRanks, c.ArtRanks = slices.DeleteFunc(c.GearRanks, odd), slices.DeleteFunc(c.ArtRanks, odd)
+	c.FatPercent, c.FatProfit = clampF(c.FatPercent, 1, 1000), max(c.FatProfit, 0)
+	if !slices.Contains(fatSounds, c.FatSound) {
+		c.FatSound = fatSounds[0]
+	}
 	c.OverlayZoom = min(max(c.OverlayZoom, 60), 200)
 	if !slices.Contains(overlayKeys, c.OverlayKey) {
 		c.OverlayKey = overlayKeys[0]

@@ -204,6 +204,7 @@ type Deal struct {
 	Found     int64   `json:"found"`
 	Afford    bool    `json:"afford"`
 	Plan      bool    `json:"plan"`
+	Fat       bool    `json:"fat"` // очень выгодный: и в процентах, и в рублях
 }
 
 // makeDeal считает прибыль: продажа минус комиссия минус покупка.
@@ -361,6 +362,19 @@ func autoMinProfit(money int64, known bool) int64 {
 		return p / 1000 * 1000
 	}
 	return p / 100 * 100
+}
+
+// autoFatProfit это сколько рублей прибыли уже «жирно» при таких деньгах:
+// лот должен заметно поднять кошелёк, а не добавить мелочь.
+func autoFatProfit(money int64, known bool) int64 {
+	if !known {
+		return 100000
+	}
+	p := min(max(money*15/100, 5000), 3000000)
+	if p >= 100000 {
+		return p / 10000 * 10000
+	}
+	return p / 1000 * 1000
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }

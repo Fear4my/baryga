@@ -62,15 +62,18 @@ const (
 	overRows = 6
 )
 
-// buyable это лоты по карману, лучшие сверху.
+// buyable это лоты по карману: сначала жирные, потом лучшие из остальных.
 func (m *overlayModel) buyable() []Deal {
-	var out []Deal
+	var fat, rest []Deal
 	for _, d := range m.st.Deals {
-		if d.Afford {
-			out = append(out, d)
+		switch {
+		case d.Afford && d.Fat:
+			fat = append(fat, d)
+		case d.Afford:
+			rest = append(rest, d)
 		}
 	}
-	return out
+	return append(fat, rest...)
 }
 
 func (m *overlayModel) index(ds []Deal) int {
@@ -324,7 +327,14 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 			if sub == "" {
 				sub = "лот ещё " + leftText(d.Ends-m.st.Now)
 			}
-			c.text(68, y+44, c.fit(sub, "text", 14, room), "text", 14, dim)
+			if d.Fat {
+				// Жирный лот видно сразу: полоска слева и слово.
+				c.box(7, y+7, 3, 42, 1.5, t.cash)
+				w := c.text(68, y+44, "жирный", "bold", 14, t.cash) + 6
+				c.text(68+w, y+44, c.fit(sub, "text", 14, room-w), "text", 14, dim)
+			} else {
+				c.text(68, y+44, c.fit(sub, "text", 14, room), "text", 14, dim)
+			}
 			zone(6, y, overW-12, rowH, "pick", d.Key)
 			y += rowH
 			if on {
@@ -455,7 +465,7 @@ func drawAlert(al alert, paint string, scale float64) (*image.RGBA, []hit) {
 	c.icon(17, 23, 44, al.ID)
 	room := float64(overW - 78 - 16)
 	c.text(78, 31, al.Head, "tight", 24, t.cash)
-	c.text(78, 53, c.fit(fullName(al.ID, Variant{Q: int16(al.Q), P: int16(al.P)}, 1), "bold", 16, room), "bold", 16, t.text)
+	c.text(78, 53, c.fit(fullName(al.ID, Variant{Q: int16(al.Q), P: int16(al.P)}, al.Amount), "bold", 16, room), "bold", 16, t.text)
 	c.text(78, 75, c.fit(al.Short, "text", 14.5, room), "text", 14.5, t.text)
 	c.text(overW-31, 32, "×", "text", 26, t.dim)
 	px := func(v float64) int { return int(v * scale) }
