@@ -204,7 +204,7 @@ func TestSeeLots(t *testing.T) {
 	q.Gone -= int64(10 * time.Minute / time.Millisecond)
 	scanNow(t, a, hedge)
 	for _, p := range w.Purchases {
-		if p.N == n && (p.List != 0 || p.SoldAt != 0) {
+		if p.N == n && (p.List != 0 || p.SoldAt != 0 || p.Was != 119999 || p.BackAt == 0 || p.Lost) {
 			t.Errorf("не вернулся %+v", p)
 		}
 	}
@@ -214,6 +214,85 @@ func TestSeeLots(t *testing.T) {
 	// Сам вписал, за сколько брал.
 	if a.setCost(n, 0) != nil || a.setCost(99, 5) == nil {
 		t.Error("цена покупки")
+	}
+}
+
+// TestLotFate: по каждому пропавшему лоту должен быть честный ответ: продан,
+// вернулся или «не знаю».
+func TestLotFate(t *testing.T) {
+	a, m := lotsApp(t)
+	re, plain, now := byName(t, "Реагенты"), Variant{Q: -1}, time.Now()
+	a.track(re)
+	w := a.wallet()
+	put := func(n, price int64, exact bool, ends, live time.Duration) Lot {
+		l := Lot{Buyout: price, Amount: 50, V: plain, End: stamp(now.Add(ends))}
+		w.Purchases = append(w.Purchases, Purchase{N: n, ID: re, Q: -1, Amount: 50, Buy: 10000, Bought: 1, List: price,
+			ListAt: now.Add(live - time.Hour).UnixMilli(), Live: now.Add(live).UnixMilli(), Ends: int64(l.End), Exact: exact})
+		return l
+	}
+	get := func(n int64) *Purchase { return &w.Purchases[n-1] }
+	settled := func() { // лоты пропали, а записи о продаже ждём несколько минут
+		scanNow(t, a, re)
+		for i := range w.Purchases {
+			if p := &w.Purchases[i]; p.Gone > 0 {
+				p.Gone -= int64(10 * time.Minute / time.Millisecond)
+			}
+		}
+		scanNow(t, a, re)
+	}
+	// Барыч был выключен восемь часов. За это время первый лот купили, а после него
+	// таких же вещей продали ещё полторы тысячи.
+	put(1, 60000, true, 20*time.Hour, -8*time.Hour)
+	put(2, 61000, true, 20*time.Hour, -8*time.Hour)  // сняли сами
+	put(3, 62000, true, -2*time.Hour, -8*time.Hour)  // никто не взял
+	put(4, 63000, false, -2*time.Hour, -8*time.Hour) // на аукционе его так и не увидели
+	stay := put(5, 64000, true, 20*time.Hour, -8*time.Hour)
+	m.lots[re] = []Lot{stay}
+	for i := 0; i < 1500; i++ {
+		m.sales[re] = append(m.sales[re], Sale{Price: 50000, Amount: 50, V: plain, Time: stamp(now.Add(-time.Duration(i) * 15 * time.Second))})
+	}
+	sold := now.Add(-7 * time.Hour)
+	m.sales[re] = append(m.sales[re], Sale{Price: 60000, Amount: 50, V: plain, Time: stamp(sold)})
+	settled()
+
+	if p := get(1); p.SoldAt != sold.UnixMilli() || !p.Auto || p.Net != 57000 {
+		t.Errorf("проданный без нас: %+v", p)
+	}
+	if p := get(2); p.SoldAt != 0 || p.List != 0 || p.Was != 61000 || p.BackAt == 0 || !p.Lost {
+		t.Errorf("пропал раньше срока: %+v", p)
+	}
+	if p := get(3); p.SoldAt != 0 || p.List != 0 || p.Was != 62000 || p.BackAt == 0 || p.Lost {
+		t.Errorf("вернулся: %+v", p)
+	}
+	if p := get(4); p.SoldAt != 0 || p.List != 0 || p.Was != 63000 || !p.Lost {
+		t.Errorf("не видели ни разу: %+v", p)
+	}
+	if p := get(5); p.List != 64000 || p.Gone != 0 || p.Was != 0 || time.Since(time.UnixMilli(p.Live)) > time.Minute {
+		t.Errorf("стоит: %+v", p)
+	}
+	heads := map[string]int{}
+	for _, al := range a.alerts {
+		heads[al.Head]++
+	}
+	if heads["Продано"] != 1 || heads["Лот вернулся"] != 1 || heads["Время лота вышло"] != 1 {
+		t.Error("сообщения", heads)
+	}
+
+	// Последняя продажа всегда сверху, даже если купили вещь давным-давно.
+	w.Purchases = append(w.Purchases, Purchase{N: 6, ID: re, Q: -1, Amount: 1, Buy: 1, Sold: 5, SoldAt: now.Add(-30 * time.Hour).UnixMilli()})
+	if s := a.view().Wallet.Sold; len(s) != 2 || s[0].N != 1 {
+		t.Errorf("порядок проданного: %+v", s)
+	}
+	// «Не знаю» человек решает сам, а выставленное заново снова просто стоит.
+	if _, err := a.sell(2, 61000); err != nil || get(2).SoldAt == 0 || get(2).Was != 61000 {
+		t.Error("не записалось", err)
+	}
+	again := pdaPage{Rows: 1, Lots: []pdaLot{{IDs: []string{re}, Rank: 1, Amount: 50, Price: 58000, Left: 47 * time.Hour}}}
+	if all, fresh, err := a.seeLots(context.Background(), again, now); all != 1 || fresh != 1 || err != nil {
+		t.Fatal(all, fresh, err)
+	}
+	if p := get(3); p.List != 58000 || p.Was != 0 || p.BackAt != 0 {
+		t.Errorf("выставили заново: %+v", p)
 	}
 }
 

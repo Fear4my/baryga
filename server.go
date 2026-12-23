@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"embed"
@@ -14,6 +15,7 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -227,9 +229,7 @@ func (a *App) view() stateView {
 		p := w.Purchases[i]
 		h := holding{Purchase: p}
 		if p.SoldAt != 0 {
-			if len(wv.Sold) < 100 {
-				wv.Sold = append(wv.Sold, h)
-			}
+			wv.Sold = append(wv.Sold, h)
 			continue
 		}
 		h.NowUnit = p.Target / int64(max(p.Amount, 1))
@@ -245,6 +245,8 @@ func (a *App) view() stateView {
 		}
 		wv.Hold = append(wv.Hold, h)
 	}
+	slices.SortStableFunc(wv.Sold, func(a, b holding) int { return cmp.Compare(b.SoldAt, a.SoldAt) })
+	wv.Sold = wv.Sold[:min(len(wv.Sold), 100)]
 	v.Wallet = wv
 
 	for _, f := range a.cfg.Favs {

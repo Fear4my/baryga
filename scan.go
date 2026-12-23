@@ -372,9 +372,10 @@ func (a *App) next(who job) (best *itemState, dig bool) {
 	// Если аукцион отдаёт неполные данные, качество и заточка в них не видны.
 	// Тогда артефакты, оружие и броню не трогаем, чтобы не соврать с ценой.
 	part := a.partial()
-	var hole, unseen *itemState
+	var hole, unseen, own *itemState
 	rush := false                         // после запуска ещё не всё осмотрели
 	bestR, holeR, unseenR := .3, 0.0, 0.0 // пока есть свободные запросы, проверяем и чуть раньше срока
+	ownR := .99                           // а избранное и купленное точно в срок
 	for _, id := range a.order {
 		s := a.st[id]
 		if s.busy || (!favs[id] && !tabs[id] && a.skip(id)) || (part && uneven(id)) {
@@ -429,6 +430,9 @@ func (a *App) next(who job) (best *itemState, dig bool) {
 		if r > bestR {
 			best, bestR = s, r
 		}
+		if favs[id] && r > ownR {
+			own, ownR = s, r
+		}
 		// Разведчики сначала идут к избранному и купленному и туда, где сделки были
 		// в прошлый запуск, потом к новому, а потом освежают остальное знакомое.
 		if again && !s.lucky && !favs[id] {
@@ -438,12 +442,16 @@ func (a *App) next(who job) (best *itemState, dig bool) {
 			unseen, unseenR = s, r
 		}
 	}
+	guard := who&^helper == watcher
 	if rush && who&helper != 0 {
 		who = scout
 	}
 	who &^= helper
 	if who == scout && unseen != nil {
 		best = unseen
+	}
+	if guard && own != nil {
+		best = own // свои лоты сторожа проверяют в срок, даже пока идёт первый круг
 	}
 	if hole != nil && (who == digger || best == nil) {
 		best, dig = hole, true
@@ -637,12 +645,16 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int, dig bool) error {
 	look := s.scanned.Before(a.started) && !fav && !farm && !dig
 	glance := look && !histAt.IsZero() && time.Since(histAt) < daySales
 	deep, deepAt, deepCov := s.deep, s.deepAt, s.deepCov
-	upTo := int64(0)
+	upTo, gone := int64(0), false
 	for _, p := range a.listed(s.id) {
 		upTo = max(upTo, p.List) // свой лот надо увидеть обязательно
+		gone = gone || p.Gone > 0
 	}
 	a.mu.Unlock()
 
+	if held {
+		ctx = dear(ctx)
+	}
 	lp, hp, histTTL := 2, 2, time.Hour
 	if fav || hot {
 		lp, hp, histTTL = 4, 4, 10*time.Minute
@@ -652,6 +664,9 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int, dig bool) error {
 	}
 	if held || rise {
 		histTTL = 3 * time.Minute // взлёт видно по свежим продажам, поэтому перечитываем их чаще
+	}
+	if gone {
+		hp = 10 // твой лот пропал: его могли купить, пока Барыч был выключен, ищем глубже
 	}
 	art := catOf(s.id) == "art"
 	if dig && art {

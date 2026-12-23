@@ -508,7 +508,10 @@ func (w *Wallet) stock(l myLot) *Purchase {
 	return &w.Purchases[len(w.Purchases)-1]
 }
 
-func (p *Purchase) unlist() { p.List, p.ListAt, p.Ends, p.Live, p.Gone, p.Exact = 0, 0, 0, 0, 0, false }
+func (p *Purchase) unlist() {
+	p.List, p.ListAt, p.Ends, p.Live, p.Gone, p.Exact = 0, 0, 0, 0, 0, false
+	p.Was, p.BackAt, p.Lost = 0, 0, false
+}
 
 // saleOf ищет в истории продажу именно этого лота.
 func (a *App) saleOf(p *Purchase, sales []Sale) (out Sale, ok bool) {
@@ -588,10 +591,17 @@ func (a *App) settle(s *itemState, seen map[int64]Lot, lots []Lot, total int, no
 			again = true
 			continue
 		}
-		was := p.List
+		was, met := p.List, p.Exact
 		p.unlist()
+		// Время вышло, продажи нет: вернулся. Если пропал раньше срока, его мог снять
+		// сам хозяин, а если на аукционе его ни разу не видели, судить не о чем.
+		p.Was, p.BackAt, p.Lost = was, ms, !ended || !met
 		changed = true
-		if ended {
+		if ended && !met {
+			a.tell(alert{N: p.N, ID: p.ID, Q: p.Q, P: p.P, Amount: p.Amount, Head: "Время лота вышло",
+				Text:  "Стоял за " + money(was) + ", но на аукционе я его так и не увидел. Глянь в игре, пришли ли деньги",
+				Short: "Купили или нет, не знаю, глянь почту"})
+		} else if ended {
 			text, brief := "За "+money(was)+" не взяли", "За "+short(was)+" не взяли"
 			if u, ok := a.nowUnit(p, s, now); ok {
 				u *= int64(p.Amount)
