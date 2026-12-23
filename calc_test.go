@@ -201,6 +201,9 @@ func TestAPI(t *testing.T) {
 	if err != nil || total != 3 || len(lots) != 3 {
 		t.Fatal(err, total, lots)
 	}
+	if lots[0].Bid != 0 || lots[1].Bid != 11 || lots[2].Bid != 0 {
+		t.Fatalf("ставки %+v", lots)
+	}
 	if lots[1].V != (Variant{Q: 2, P: 5, Bonus: bonusOf("A,B")}) || lots[2].V != (Variant{Q: 0}) {
 		t.Fatalf("%+v", lots)
 	}

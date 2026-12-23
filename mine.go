@@ -25,6 +25,7 @@ type myLot struct {
 	v      Variant
 	amount int
 	price  int64
+	bid    int64
 	ends   int64 // 0 значит «время не разобрал»
 	exact  bool  // лот нашёлся на аукционе, всё известно точно
 	pic    string
@@ -91,8 +92,10 @@ type offer struct {
 }
 
 // clockShift узнаёт, насколько часы компьютера расходятся с аукционом: при
-// верной поправке сходится сразу много лотов.
-func clockShift(rows []pdaLot, offers []offer, at time.Time) time.Duration {
+// верной поправке сходится сразу много лотов. Если поправку уже знаем (was), одному
+// или двум лотам, которые с ней спорят, не верим: это чужие с такой же ценой.
+// Говорит и то, сколько лотов сошлось.
+func clockShift(rows []pdaLot, offers []offer, at time.Time, was *time.Duration) (time.Duration, int) {
 	type gap struct {
 		row int
 		d   time.Duration
@@ -109,6 +112,9 @@ func clockShift(rows []pdaLot, offers []offer, at time.Time) time.Duration {
 		}
 	}
 	best, most := time.Duration(0), 0
+	if was != nil {
+		best = *was
+	}
 	for _, g := range gaps {
 		ok := map[int]bool{}
 		for _, x := range gaps {
@@ -120,16 +126,19 @@ func clockShift(rows []pdaLot, offers []offer, at time.Time) time.Duration {
 		if (n == 1 && g.d.Abs() > time.Minute) || (n == 2 && g.d.Abs() > lotAbout) {
 			continue // похоже на чужой лот с такой же ценой
 		}
+		if was != nil && n <= 2 && (g.d-*was).Abs() > lotNear {
+			continue
+		}
 		if n > most || (n == most && g.d.Abs() < best.Abs()) {
 			best, most = g.d, n
 		}
 	}
-	return best
+	return best, most
 }
 
 // matchLots узнаёт в прочитанных строках лоты с аукциона.
-func matchLots(rows []pdaLot, offers []offer, at time.Time) ([]myLot, time.Duration) {
-	shift := clockShift(rows, offers, at)
+func matchLots(rows []pdaLot, offers []offer, at time.Time, was *time.Duration) ([]myLot, time.Duration, bool) {
+	shift, agreed := clockShift(rows, offers, at, was)
 	fits := func(i, j int) bool {
 		return offers[j].l.Buyout == rows[i].Price && slices.Contains(rows[i].IDs, offers[j].id)
 	}
@@ -146,6 +155,9 @@ func matchLots(rows []pdaLot, offers []offer, at time.Time) ([]myLot, time.Durat
 			c += 10
 		}
 		if int(offers[j].l.V.P) != rows[i].Plus {
+			c += 10
+		}
+		if catOf(offers[j].id) == "art" && int(offers[j].l.V.Q) != rows[i].Rank {
 			c += 10
 		}
 		return c
@@ -178,7 +190,7 @@ func matchLots(rows []pdaLot, offers []offer, at time.Time) ([]myLot, time.Durat
 		}
 		if j >= 0 {
 			l := offers[j].l
-			out = append(out, myLot{offers[j].id, l.V, int(l.Amount), l.Buyout, int64(l.End), true, ""})
+			out = append(out, myLot{offers[j].id, l.V, int(l.Amount), l.Buyout, l.Bid, int64(l.End), true, r.Pic})
 			continue
 		}
 		if r.Amount == 0 {
@@ -200,7 +212,7 @@ func matchLots(rows []pdaLot, offers []offer, at time.Time) ([]myLot, time.Durat
 		}
 		out = append(out, m)
 	}
-	return out, shift
+	return out, shift, agreed > 0
 }
 
 // unseen это прочитанные строки, которых в «Покупках» ещё нет. Список листают,
@@ -255,6 +267,10 @@ func (a *App) seeLots(ctx context.Context, page pdaPage, at time.Time) (all, fre
 		}
 	}
 	listed := a.listed("")
+	var was *time.Duration // часы за сутки могли и перевести
+	if x := a.lotShift; time.Since(time.UnixMilli(a.cfg.ShiftAt)) < 24*time.Hour {
+		was = &x
+	}
 	a.mu.Unlock()
 	if m.Demo() {
 		return 0, 0, errors.New("в демо лотов нет")
@@ -272,7 +288,7 @@ func (a *App) seeLots(ctx context.Context, page pdaPage, at time.Time) (all, fre
 			continue
 		}
 		lots, total, e := fetchLots(ctx, m, id, 1, price)
-		if errors.Is(e, errNoItem) {
+		if errors.Is(e, errNoItem) || errors.Is(e, errPage) {
 			continue
 		}
 		if e != nil {
@@ -291,7 +307,7 @@ func (a *App) seeLots(ctx context.Context, page pdaPage, at time.Time) (all, fre
 			}
 		}
 	}
-	mine, shift := matchLots(page.Lots, offers, at)
+	mine, shift, agreed := matchLots(page.Lots, offers, at, was)
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -299,6 +315,9 @@ func (a *App) seeLots(ctx context.Context, page pdaPage, at time.Time) (all, fre
 		return 0, 0, errors.New("ключ поменялся")
 	}
 	a.lotShift = shift
+	if agreed {
+		a.cfg.Shift, a.cfg.ShiftAt = shift.Milliseconds(), time.Now().UnixMilli()
+	}
 	w := a.wallet()
 	for id, s := range now {
 		_, seen := splitMine(a.listed(id), s.lots)
@@ -307,10 +326,11 @@ func (a *App) seeLots(ctx context.Context, page pdaPage, at time.Time) (all, fre
 			if _, ok := seen[p.N]; ok || p.ID != id || p.SoldAt != 0 || !p.Exact || !covers(s.lots, s.total, p.List) {
 				continue
 			}
-			if x, ok := a.saleOf(p, sales[id]); ok {
-				a.soldOut(p, int64(x.Time))
-			} else if p.Gone == 0 {
-				p.Gone = time.Now().UnixMilli()
+			if p.Gone == 0 {
+				p.miss(s.lots, time.Now())
+			}
+			if x, f := a.fate(p, sales[id]); f == fateSold {
+				a.soldOut(p, x)
 			}
 		}
 	}
@@ -347,7 +367,9 @@ func (a *App) seeLots(ctx context.Context, page pdaPage, at time.Time) (all, fre
 			p.Ends, p.Exact = l.ends, l.exact
 		}
 		if l.exact {
-			p.Bonus, p.Live = l.v.Bonus.String(), time.Now().UnixMilli()
+			p.Bonus, p.Bid, p.Live = l.v.Bonus.String(), l.bid, time.Now().UnixMilli()
+		} else if !p.Exact {
+			p.Near = agreed || was != nil
 		}
 	}
 	for i, l := range mine {
@@ -372,12 +394,25 @@ func (a *App) seeLots(ctx context.Context, page pdaPage, at time.Time) (all, fre
 		}
 		if x, ok := now[l.id]; ok {
 			s.lots, s.total = x.lots, x.total
+			rest, _ := splitMine(a.listed(l.id), x.lots)
+			for i := range w.Purchases {
+				if p := &w.Purchases[i]; p.ID == l.id && p.SoldAt == 0 && p.List > 0 && p.Gone == 0 {
+					p.Twins = p.twins(rest)
+				}
+			}
 		}
 		a.dropMine(s)
 		if !s.scanned.IsZero() {
 			s.scanned = s.scanned.Add(-10 * time.Minute) // проверить поскорее
 		}
 	}
+	met := 0
+	for _, l := range mine {
+		if l.exact {
+			met++
+		}
+	}
+	logf("мои лоты: новых %d, на аукционе нашёл %d из %d", fresh, met, len(mine))
 	w.mark()
 	a.save()
 	a.bump()
@@ -403,7 +438,7 @@ func (p *Purchase) same(price int64, amount, q, plus int, ends int64) float64 {
 		return 1e6 // времени не знаем, возьмём, что останется
 	}
 	d := apart(p.Ends, ends)
-	if d > lotAbout || (p.Exact && d > time.Second) {
+	if d > lotAbout || (p.Exact && d > time.Second) || (p.Near && d > lotNear) {
 		return -1
 	}
 	return d.Seconds()
@@ -509,37 +544,125 @@ func (w *Wallet) stock(l myLot) *Purchase {
 }
 
 func (p *Purchase) unlist() {
-	p.List, p.ListAt, p.Ends, p.Live, p.Gone, p.Exact, p.Unsure = 0, 0, 0, 0, 0, false, 0
+	p.List, p.ListAt, p.Ends, p.Live, p.Gone, p.Bid, p.Exact, p.Near, p.Twins, p.Unsure = 0, 0, 0, 0, 0, 0, false, false, nil, 0
 }
 
-// saleOf ищет в истории продажу именно этого лота.
-func (a *App) saleOf(p *Purchase, sales []Sale) (out Sale, ok bool) {
-	from := time.UnixMilli(max(p.ListAt, p.Live)).Add(-saleLag)
-	for _, x := range sales {
-		if x.Price != p.List || int(x.Amount) != p.Amount || int(x.V.Q) != p.Q || int(x.V.P) != p.P || x.Time.Before(from) {
-			continue
-		}
-		if (p.Exact && x.V.Bonus.String() != p.Bonus) || (p.Ends > 0 && int64(x.Time) > p.Ends+int64(lotAbout/time.Millisecond)) {
-			continue
-		}
-		taken := slices.ContainsFunc(a.wallet().Purchases, func(o Purchase) bool {
-			return o.ID == p.ID && o.SoldAt == int64(x.Time) && o.Sold == x.Price
-		})
-		if !taken && (!ok || x.Time > out.Time) {
-			out, ok = x, true
+// twins это чужие лоты, которые от твоего не отличить ничем, кроме времени.
+func (p *Purchase) twins(rest []Lot) (out []int64) {
+	for _, l := range rest {
+		if l.Buyout == p.List && int(l.Amount) == p.Amount && int(l.V.Q) == p.Q && int(l.V.P) == p.P && (!p.Exact || l.V.Bonus.String() == p.Bonus) && len(out) < 50 {
+			out = append(out, int64(l.End))
 		}
 	}
 	return
 }
 
+// vanished оставляет тех двойников, которые с аукциона пропали, хотя их время не вышло.
+func (p *Purchase) vanished(lots []Lot, now time.Time) (out []int64) {
+	for _, e := range p.Twins {
+		if e > now.UnixMilli() && !slices.ContainsFunc(lots, func(l Lot) bool { return int64(l.End) == e && l.Buyout == p.List }) {
+			out = append(out, e)
+		}
+	}
+	return
+}
+
+// miss запоминает, что лот пропал, и кто из двойников пропал вместе с ним.
+func (p *Purchase) miss(lots []Lot, now time.Time) {
+	p.Twins, p.Gone = p.vanished(lots, now), now.UnixMilli()
+}
+
+type fate int
+
+const (
+	fateNone  fate = iota // такой продажи в истории нет
+	fateMaybe             // продажа есть, но она могла быть и чужой
+	fateSold
+)
+
+// saleAt это продажа твоего лота: когда и за сколько.
+type saleAt struct{ at, price int64 }
+
+// fate решает по истории продаж, купили ли пропавший лот. Имён продавцов в ней нет,
+// поэтому сверяем всё остальное: цену, количество, качество, заточку, свойства и
+// время. Продажа не могла случиться ни до того, как лот видели, ни после того, как он пропал.
+func (a *App) fate(p *Purchase, sales []Sale) (saleAt, fate) {
+	w, minute := a.wallet(), time.Minute.Milliseconds()
+	shift := a.lotShift.Milliseconds()
+	from, to := max(p.ListAt, p.Live)+shift-saleLag.Milliseconds(), p.Gone+shift+minute
+	if !p.Exact { // на аукционе его так и не застали: могли купить сразу
+		from, to = p.ListAt+shift-lotAbout.Milliseconds(), time.Now().UnixMilli()+shift+minute
+	}
+	if p.Ends > 0 && to > p.Ends+lotAbout.Milliseconds() {
+		to = p.Ends + lotAbout.Milliseconds()
+	}
+	like := func(x Sale) bool { // такая же вещь, и эту продажу ещё ни к чему не отнесли
+		return int(x.Amount) == p.Amount && int(x.V.Q) == p.Q && int(x.V.P) == p.P && (!p.Exact || x.V.Bonus.String() == p.Bonus) &&
+			!slices.ContainsFunc(w.Purchases, func(o Purchase) bool {
+				return o.ID == p.ID && o.SoldAt == int64(x.Time) && o.Sold == x.Price
+			})
+	}
+	var best saleAt
+	n := 0
+	for _, x := range sales {
+		if at := int64(x.Time); x.Price == p.List && at >= from && at <= to && like(x) {
+			if n++; at > best.at {
+				best = saleAt{at, x.Price}
+			}
+		}
+	}
+	if n > 0 {
+		// Вместе с твоим пропали такие же чужие. Продаж хватает на всех, значит, и твой
+		// купили. Не хватает, значит, не узнать, чей именно.
+		same := 0
+		for _, o := range w.Purchases {
+			if o.SoldAt == 0 && o.Gone > 0 && o.ID == p.ID && o.List == p.List && o.Amount == p.Amount && o.Q == p.Q && o.P == p.P && o.Bonus == p.Bonus {
+				same++
+			}
+		}
+		if len(p.Twins) > 0 && n < max(same, 1)+len(p.Twins) {
+			return best, fateMaybe
+		}
+		return best, fateSold
+	}
+	if p.Ends == 0 || time.Now().UnixMilli()+shift < p.Ends {
+		return best, fateNone
+	}
+	// Время вышло. Если была ставка, лот ушёл за неё, а это дешевле выкупа.
+	near, around := 0, 0
+	for _, x := range sales {
+		d := int64(x.Time) - p.Ends
+		if x.Price >= p.List || max(d, -d) > 10*minute || !like(x) {
+			continue
+		}
+		around++
+		if x.Price < p.Bid || d < -lotNear.Milliseconds() || d > lotAbout.Milliseconds() {
+			continue
+		}
+		near++
+		if x.Price == p.Bid || best.price != p.Bid && (best.at == 0 || int64(x.Time) < best.at) {
+			best = saleAt{int64(x.Time), x.Price}
+		}
+	}
+	switch {
+	case p.Bid > 0 && near > 0:
+		return best, fateSold
+	case p.Bid > 0 || (near > 0 && around <= 3):
+		return best, fateMaybe // ставку могли сделать в последнюю минуту
+	}
+	return saleAt{}, fateNone
+}
+
 // soldOut отмечает, что твой лот купили. Деньги приходят на почту, а в карман
 // попадут, когда их оттуда заберут.
-func (a *App) soldOut(p *Purchase, at int64) {
+func (a *App) soldOut(p *Purchase, x saleAt) {
 	w := a.wallet()
-	p.Sold, p.SoldAt, p.Fee, p.Auto = p.List, at, a.cfg.Fee, true
+	logf("мой лот %s за %d: продан за %d", nameOf(p.ID), p.List, x.price)
+	p.Sold, p.SoldAt, p.Fee, p.Auto = x.price, x.at, a.cfg.Fee, true
 	p.Net = netOf(p.Sold, a.cfg.Fee)
 	p.Mail, p.Cashed = p.Net, false
-	got := p.Net
+	a.gotMail() // могли и забрать раньше, чем мы заметили продажу
+	got := netOf(p.Sold, a.cfg.Fee)
 	p.Net -= p.Extra
 	text, brief := "Забрали за "+money(p.Sold), "Забрали за "+short(p.Sold)
 	switch gain := p.Net - p.Buy; {
@@ -550,29 +673,35 @@ func (a *App) soldOut(p *Purchase, at int64) {
 	default:
 		text, brief = text+", чистыми +"+money(gain), brief+", чистыми +"+short(gain)
 	}
-	text += ". На почте сейчас " + money(w.mail())
+	if p.Mail > 0 {
+		text += ". На почте сейчас " + money(w.mail())
+	} else {
+		text += ". С почты уже забрал"
+	}
 	w.mark()
 	a.tell(alert{N: p.N, ID: p.ID, Q: p.Q, P: p.P, Amount: p.Amount, Head: "Продано", Text: text, Short: brief})
 }
 
-// takeMail: человек забрал почту в игре, деньги теперь в кармане.
+// takeMail: человек сам сказал, что забрал почту в игре, деньги теперь в кармане.
 func (a *App) takeMail() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	w := a.wallet()
+	w, took := a.wallet(), int64(0)
 	for i := range w.Purchases {
 		p := &w.Purchases[i]
 		p.Unsure = 0
 		if p.Mail == 0 {
 			continue
 		}
-		if p.Cashed {
-			p.Cashed = false // их уже видели в кармане на экране, второй раз не прибавляем
-		} else if w.Known {
+		if w.Known {
 			w.Balance += p.Mail
 			p.Cashed = true
 		}
+		took += p.Mail
 		p.Mail = 0
+	}
+	if took > 0 {
+		w.Took, w.TookAt = took, time.Now().UnixMilli()
 	}
 	w.mark()
 	a.save()
@@ -580,27 +709,83 @@ func (a *App) takeMail() error {
 	return nil
 }
 
-// gotMail сравнивает деньги на экране с почтой. Прибавилось ровно столько, сколько
-// там лежало, значит, почту забрали. Прибавилось больше, значит, может быть, и забрали:
-// решит человек, но второй раз к карману эти деньги уже не пойдут.
-func (w *Wallet) gotMail(more int64) {
-	sum := w.mail()
-	if sum == 0 || more < sum {
-		return
-	}
-	for i := range w.Purchases {
-		if p := &w.Purchases[i]; p.Mail > 0 {
-			p.Cashed = more != sum
-			if !p.Cashed {
-				p.Mail = 0
+// gotMail сама обнуляет почту. Денег на экране стало больше на столько, сколько на
+// ней лежало, или ещё больше, значит, почту забрали. Стало меньше, но сошлось с
+// одной или несколькими продажами, значит, забрали только их. Не сошлось ни с чем,
+// тогда не трогаем. Продажу, которая случилась позже, эти деньги не касаются.
+func (a *App) gotMail() {
+	w := a.wallet()
+	for i := range a.gains {
+		g := &a.gains[i]
+		if g.sum == 0 || time.Since(g.at) > time.Hour {
+			continue
+		}
+		var in []*Purchase
+		sum := int64(0)
+		for j := range w.Purchases {
+			if p := &w.Purchases[j]; p.Mail > 0 && p.SoldAt <= g.at.Add(a.lotShift).UnixMilli() {
+				in, sum = append(in, p), sum+p.Mail
+			}
+		}
+		if g.sum < sum-int64(len(in)) {
+			in = someMail(in, g.sum)
+		}
+		if len(in) == 0 {
+			continue
+		}
+		took := int64(0)
+		for _, p := range in {
+			took += p.Mail
+			p.Mail = 0
+		}
+		g.sum = max(g.sum-took, 0)
+		if at := g.at.UnixMilli(); w.TookAt == at {
+			w.Took += took // забрали разом, а продажи замечаем по одной
+		} else {
+			w.Took, w.TookAt = took, at
+		}
+		if w.mail() == 0 { // почту человек видел, гадать про пропавшие лоты больше незачем
+			for j := range w.Purchases {
+				w.Purchases[j].Unsure = 0
 			}
 		}
 	}
 }
 
+// someMail ищет, какие продажи вместе дают эту сумму: сначала одну, потом две и
+// так далее. Рубль на каждой прощаем, это округление комиссии. Когда продаж много,
+// случайно сойдётся что угодно, поэтому число попыток ограничено.
+func someMail(in []*Purchase, sum int64) []*Purchase {
+	tries := 4096
+	var try func(in []*Purchase, n int, rest int64) []*Purchase
+	slack := int64(0)
+	try = func(in []*Purchase, n int, rest int64) []*Purchase {
+		if n == 0 {
+			if max(rest, -rest) <= slack {
+				return []*Purchase{}
+			}
+			return nil
+		}
+		for i := 0; i+n <= len(in) && tries > 0; i++ {
+			tries--
+			if out := try(in[i+1:], n-1, rest-in[i].Mail); out != nil {
+				return append(out, in[i])
+			}
+		}
+		return nil
+	}
+	for n := 1; n < len(in) && tries > 0; n++ {
+		slack = int64(n)
+		if out := try(in, n, sum); out != nil {
+			return out
+		}
+	}
+	return nil
+}
+
 // settle смотрит, что стало с выставленным. Говорит, стоит ли перечитать
 // историю продаж уже в следующий раз.
-func (a *App) settle(s *itemState, seen map[int64]Lot, lots []Lot, total int, now time.Time) (again bool) {
+func (a *App) settle(s *itemState, seen map[int64]Lot, lots, rest []Lot, total int, now time.Time) (again bool) {
 	w, ms, changed := a.wallet(), now.UnixMilli(), false
 	for i := range w.Purchases {
 		p := &w.Purchases[i]
@@ -611,19 +796,38 @@ func (a *App) settle(s *itemState, seen map[int64]Lot, lots []Lot, total int, no
 			if !p.Exact && p.Ends > 0 {
 				p.Ends, p.Exact, p.Bonus, changed = int64(l.End), true, l.V.Bonus.String(), true
 			}
-			p.Live, p.Gone = ms, 0
+			p.Live, p.Gone, p.Bid, p.Twins = ms, 0, l.Bid, p.twins(rest)
 			continue
 		}
 		ended := p.Ends > 0 && ms > p.Ends
-		if (!p.Exact && !ended) || !covers(lots, total, p.List) {
-			continue // на аукционе его ещё не видели, судить рано
-		}
-		if p.Gone == 0 {
-			p.Gone, again = ms, true
+		if !covers(lots, total, p.List) {
 			continue
 		}
-		if x, ok := a.saleOf(p, s.sales); ok && p.Exact {
-			a.soldOut(p, int64(x.Time))
+		if !p.Exact && !ended {
+			// На аукционе его ещё не видели: новые лоты он показывает минут через десять. Может, лот купили
+			// раньше, чем мы посмотрели. Ждём и только потом ищем продажу.
+			if ms-p.ListAt < (lotLag + 2*time.Minute).Milliseconds() {
+				continue
+			}
+			if p.Near {
+				p.Near, changed = false, true // или часы перевели, тогда ищем с запасом
+			}
+			q := *p
+			q.Twins = p.vanished(lots, now)
+			if x, f := a.fate(&q, s.sales); f == fateSold {
+				a.soldOut(p, x)
+				changed = true
+			}
+			continue
+		}
+		if p.Gone == 0 {
+			p.miss(lots, now)
+			again = true
+			continue
+		}
+		x, f := a.fate(p, s.sales)
+		if f == fateSold {
+			a.soldOut(p, x)
 			changed = true
 			continue
 		}
@@ -632,11 +836,12 @@ func (a *App) settle(s *itemState, seen map[int64]Lot, lots []Lot, total int, no
 			continue
 		}
 		was, met := p.List, p.Exact
+		logf("мой лот %s за %d: пропал, время вышло %v, видел на аукционе %v, двойников %d, ставка %d, похожая продажа %v", nameOf(p.ID), was, ended, met, len(p.Twins), p.Bid, f == fateMaybe)
 		p.unlist()
 		changed = true
 		// Вышло время, а продажи нет: вернулся. Пропал раньше или на аукционе его так
 		// и не видели: наверняка не знаем, так и говорим.
-		if !ended || !met {
+		if !ended || !met || f == fateMaybe {
 			p.Unsure = was
 		} else {
 			text, brief := "За "+money(was)+" не взяли", "За "+short(was)+" не взяли"
@@ -715,7 +920,7 @@ func (a *App) unsell(n int64) error {
 		if p.N != n || p.SoldAt == 0 {
 			continue
 		}
-		if p.Cashed && p.Mail == 0 {
+		if p.Cashed {
 			w.Balance = max(w.Balance-p.Net-p.Extra, 0)
 		}
 		p.Sold, p.SoldAt, p.Net, p.Fee, p.Auto, p.Cashed, p.Mail = 0, 0, 0, 0, false, false, 0

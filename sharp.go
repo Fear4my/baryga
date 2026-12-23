@@ -65,7 +65,7 @@ func fetchDeep(ctx context.Context, m Market, id string, jump bool) ([]Sale, flo
 	now := time.Now()
 	covered := 0.0
 	for off, i := 0, 0; i < 9; i++ {
-		s, total, err := m.History(ctx, id, off)
+		s, total, err := turn(all, func() ([]Sale, int, error) { return m.History(ctx, id, off) })
 		if err != nil {
 			return nil, 0, err
 		}

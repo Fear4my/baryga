@@ -202,18 +202,29 @@ func cutPicture(img *image.RGBA, r image.Rectangle) string {
 func (a *App) learn() {
 	byName := map[string]string{}
 	for _, it := range items {
-		if byName[it.Name] == "" {
-			byName[it.Name] = it.ID
+		if k := plainName(it.Name); byName[k] == "" {
+			byName[k] = it.ID
 		}
 	}
 	for _, w := range a.cfg.Wallets {
 		for i := range w.Purchases {
 			p := &w.Purchases[i]
 			if !unknown(p.ID) {
+				if p.Q < 0 && catOf(p.ID) == "art" {
+					p.Q = 0
+				}
+				if it := itemByID[p.ID]; it != nil && it.Icon == "" {
+					keepPicture(p.ID, p.Pic)
+				}
 				continue
 			}
-			if id := byName[strings.TrimPrefix(p.ID, newID)]; id != "" {
-				p.ID, p.Pic = id, ""
+			if id := byName[plainName(strings.TrimPrefix(p.ID, newID))]; id != "" {
+				p.ID = id
+				if itemByID[id].Icon != "" {
+					p.Pic = ""
+				} else {
+					keepPicture(id, p.Pic) // своей картинки у вещи нет, оставим с экрана
+				}
 				if catOf(id) == "art" {
 					p.Q = 0
 				}
@@ -222,6 +233,11 @@ func (a *App) learn() {
 			keepPicture(p.ID, p.Pic)
 		}
 	}
+}
+
+// plainName это название без кавычек и больших букв: по буквам их легко спутать.
+func plainName(s string) string {
+	return strings.ReplaceAll(strings.ToLower(strings.NewReplacer("«", "", "»", "", "\"", "").Replace(s)), "ё", "е")
 }
 
 func keepPicture(id, pic string) {

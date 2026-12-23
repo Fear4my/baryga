@@ -61,10 +61,16 @@ type Purchase struct {
 	Exact  bool  `json:"exact"`  // лот нашёлся на аукционе, время точное
 	Live   int64 `json:"live"`   // когда последний раз видели его на аукционе
 	Gone   int64 `json:"gone"`   // когда заметили, что пропал
+	Near   bool  `json:"near"`   // время с экрана уже поправлено на часы аукциона
+	Bid    int64 `json:"bid"`    // какая ставка на нём была
 	Auto   bool  `json:"auto"`   // продажу Барыч увидел сам
 	Cashed bool  `json:"cashed"` // деньги за неё прибавлены к балансу
 	Mail   int64 `json:"mail"`   // столько за неё лежит на почте в игре, пока не заберут
 	Unsure int64 `json:"unsure"` // лот за эту цену пропал, а купили его или нет, непонятно
+
+	// Twins это чужие лоты, точь-в-точь как твой: когда они кончаются. А когда твой
+	// пропал, тут остаются только те, что пропали вместе с ним.
+	Twins []int64 `json:"twins,omitempty"`
 
 	Pic string `json:"pic,omitempty"` // картинка с экрана, если вещи ещё нет в базе
 }
@@ -93,6 +99,8 @@ type Wallet struct {
 	Balance   int64      `json:"balance"`
 	Purchases []Purchase `json:"purchases"`
 	Capital   []Point    `json:"capital"` // деньги плюс купленный товар
+	Took      int64      `json:"took"`    // сколько забрали с почты в последний раз
+	TookAt    int64      `json:"tookAt"`  // и когда
 	Next      int64      `json:"next"`
 	Seen      int64      `json:"seen"` // когда баланс последний раз увидели на экране
 }
@@ -115,15 +123,7 @@ func (w *Wallet) mail() (s int64) {
 }
 
 // total это всё, что есть у человека: карман, почта и вложенное в товар.
-func (w *Wallet) total() int64 {
-	s := w.Balance + w.invested()
-	for _, p := range w.Purchases {
-		if !p.Cashed { // иначе эти деньги уже видны в кармане
-			s += p.Mail
-		}
-	}
-	return s
-}
+func (w *Wallet) total() int64 { return w.Balance + w.mail() + w.invested() }
 
 func (w *Wallet) earned() (s int64) {
 	for _, p := range w.Purchases {
@@ -194,6 +194,8 @@ type Config struct {
 	ReadMoney bool               `json:"readMoney"`
 	MoneyAt   [6]int             `json:"moneyAt"`   // где на мониторе строка с деньгами и какого он размера
 	LotsAt    [6]int             `json:"lotsAt"`    // то же для списка «Мои лоты»
+	Shift     int64              `json:"shift"`     // насколько часы компьютера расходятся с аукционом, в миллисекундах
+	ShiftAt   int64              `json:"shiftAt"`   // и когда это узнали
 	GameClass string             `json:"gameClass"` // по нему узнаём окно игры при следующем запуске
 	Favs      []Fav              `json:"favs"`
 	Wallets   map[string]*Wallet `json:"wallets"`
@@ -218,6 +220,14 @@ func loadConfig(path string) *Config {
 	}
 	if c.Wallets == nil {
 		c.Wallets = map[string]*Wallet{}
+	}
+	for _, w := range c.Wallets {
+		for i := range w.Purchases {
+			// Версия 1.20 видела эти деньги в кармане, но ждала, что скажет человек.
+			if p := &w.Purchases[i]; p.Cashed && p.Mail > 0 {
+				p.Cashed, p.Mail = false, 0
+			}
+		}
 	}
 	c.clamp()
 	return c

@@ -27,6 +27,7 @@ type itemState struct {
 	perDay   float64
 	busy     bool
 	fails    int
+	hold     time.Time // до какого времени не спрашивать: приходит не та страница
 	deals    []Deal
 	sharps   []Deal // что выгодно заточить
 	deep     []Sale // продажи за две недели, если они нужны
@@ -118,6 +119,7 @@ type App struct {
 	blurryAt   int64
 	blurryLots int    // если картинка не о деньгах, а о лотах: сколько строк не разобрали
 	drops      []drop // сколько и когда ушло со счёта, по данным с экрана
+	gains      []drop // то же, но пришло: по этому видно, что почту забрали
 	up         updater
 	lotsMu     sync.Mutex
 	lotShift   time.Duration // насколько часы компьютера расходятся с аукционом
@@ -127,9 +129,11 @@ type App struct {
 }
 
 func newApp(dir, apiURL string) *App {
-	return &App{dir: dir, apiURL: apiURL, cfg: loadConfig(dir + "/config.json"), hidden: map[string]bool{},
+	a := &App{dir: dir, apiURL: apiURL, cfg: loadConfig(dir + "/config.json"), hidden: map[string]bool{},
 		notified: map[string]time.Time{}, alerted: map[string]int64{}, subs: map[chan struct{}]bool{},
 		lim: &limiter{budget: 190, window: time.Minute, spare: 10, gap: 325 * time.Millisecond}, itemTTL: map[string]*itemPage{}, lastSub: time.Now(), quit: make(chan string, 1)}
+	a.lotShift = time.Duration(a.cfg.Shift) * time.Millisecond
+	return a
 }
 
 func (a *App) save() {
@@ -174,6 +178,7 @@ func (a *App) restart() {
 		a.cancel()
 	}
 	a.gen++
+	a.drops, a.gains = nil, nil // в другом регионе и деньги другие
 	if a.cfg.ClientID != "" && a.cfg.Secret != "" {
 		a.market = newAPI(a.apiURL, a.cfg.Region, a.cfg.ClientID, a.cfg.Secret, a.lim)
 	} else {
@@ -291,6 +296,15 @@ func (a *App) shows(s *itemState) bool {
 		slices.ContainsFunc(s.picks, func(d Deal) bool { return d.Percent >= a.cfg.ArtPercent })
 }
 
+const dealSales = 5 * time.Minute // продажи старше этого для совета не годятся: цена могла упасть
+
+// worthy говорит, что среди этих сделок есть такие, которые увидят на странице.
+func (a *App) worthy(deals []Deal) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.ContainsFunc(deals, func(d Deal) bool { return d.Percent >= a.cfg.MinPercent || a.passes(d) })
+}
+
 // interval говорит, как часто предмет стоит проверять.
 func (a *App) interval(s *itemState, fav bool, cash int64) time.Duration {
 	var d time.Duration
@@ -378,7 +392,7 @@ func (a *App) next(who job) (best *itemState, dig bool) {
 	ownR := .99                           // а избранное и купленное точно в срок
 	for _, id := range a.order {
 		s := a.st[id]
-		if s.busy || (!favs[id] && !tabs[id] && a.skip(id)) || (part && uneven(id)) {
+		if s.busy || now.Before(s.hold) || (!favs[id] && !tabs[id] && a.skip(id)) || (part && uneven(id)) {
 			continue
 		}
 		if a.wantsDeep(id) && now.Sub(s.deepAt) > deepTTL && (s.fails == 0 || now.Sub(s.scanned) > 10*time.Minute) {
@@ -485,6 +499,8 @@ func (a *App) worker(ctx context.Context, gen int, who job) {
 		switch {
 		case err == nil:
 			s.fails, a.netErr = 0, ""
+		case errors.Is(err, errPage):
+			s.hold = time.Now().Add(fillTTL) // подождём, пока хранилище забудет чужую страницу
 		case errors.Is(err, errKey) || errors.Is(err, errAccess):
 			a.fatal = err
 			a.bump()
@@ -509,9 +525,12 @@ func fetchLots(ctx context.Context, m Market, id string, pages int, upTo int64) 
 	var all []Lot
 	total := 0
 	for p := 0; p < pages || (upTo > 0 && p < 10 && !covers(all, total, upTo)); p++ {
-		l, t, err := m.Lots(ctx, id, len(all))
+		l, t, err := turn(all, func() ([]Lot, int, error) { return m.Lots(ctx, id, len(all)) })
 		if err != nil {
 			return nil, 0, err
+		}
+		if p > 0 && len(l) == 0 {
+			break
 		}
 		all, total = append(all, l...), t
 		if len(l) <= defaultPage || len(all) >= total {
@@ -570,7 +589,7 @@ func fetchSales(ctx context.Context, m Market, id string, days float64, pages in
 	cut := now.Add(-time.Duration(days * 24 * float64(time.Hour)))
 	covered := days
 	for p := min(len(head), 1); p < pages; p++ {
-		s, total, err := m.History(ctx, id, len(all))
+		s, total, err := turn(all, func() ([]Sale, int, error) { return m.History(ctx, id, len(all)) })
 		if err != nil {
 			return nil, 0, err
 		}
@@ -655,11 +674,9 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int, dig bool) error {
 	if held {
 		ctx = dear(ctx)
 	}
-	lp, hp, histTTL := 2, 2, time.Hour
-	if fav || hot {
-		lp, hp, histTTL = 4, 4, 10*time.Minute
-	}
-	if farm {
+	// Одной страницы хватает: там двести самых дешёвых лотов и двести последних продаж.
+	lp, hp, histTTL := 1, 1, time.Hour
+	if fav || hot || farm {
 		histTTL = 10 * time.Minute
 	}
 	if held || rise {
@@ -733,7 +750,7 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int, dig bool) error {
 		if err := reread(); err != nil {
 			return err
 		}
-		thin, hp = look && covered < days, full
+		thin, hp = look && covered < days && full > 1, full
 	}
 	now := time.Now()
 	a.mu.Lock()
@@ -745,7 +762,7 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int, dig bool) error {
 		return findDeals(s.id, lots, sales, quoteOpts{Now: now, Days: days, Covered: covered, MinSales: minSales}, fee)
 	}
 	deals := find()
-	if thin && len(deals) > 0 {
+	if len(deals) > 0 && (thin || (now.Sub(histAt) > dealSales && a.worthy(deals))) {
 		// Прежде чем советовать, сверяемся со свежими и полными продажами.
 		if err := reread(); err != nil {
 			return err
@@ -810,7 +827,7 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int, dig bool) error {
 	if a.lastAt = now; total > 0 {
 		a.lastID, a.alive = s.id, now
 	}
-	if a.settle(s, seen, whole, total, now) {
+	if a.settle(s, seen, whole, lots, total, now) {
 		s.histAt, s.scanned = time.Time{}, now.Add(-time.Minute) // лот пропал, проверяем почаще
 	}
 	a.announce(s, old, first)

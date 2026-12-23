@@ -94,6 +94,8 @@ func (s Stamp) Age(now time.Time) time.Duration { return -s.Left(now) }
 // Lot это активный лот. Цены указаны за весь лот, а не за штуку.
 type Lot struct {
 	Buyout  int64
+	Bid     int64 // текущая ставка, 0 если её нет
+	From    Stamp // когда выставили, 0 если неизвестно
 	End     Stamp
 	V       Variant
 	Amount  int32

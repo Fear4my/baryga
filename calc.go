@@ -70,6 +70,63 @@ type Quote struct {
 	Sales  int     // на скольких продажах держится оценка
 	PerDay float64 // сколько таких лотов продаётся в день
 	Ahead  int     // сколько лотов стоит дешевле и уйдёт раньше
+	Falls  bool    // цена прямо сейчас валится, верить ей нельзя
+}
+
+// lotLag это насколько опаздывают новые лоты: в игре их видно сразу, а официальный
+// API показывает только через десять минут (замерили 23 декабря 2026).
+const lotLag = 10 * time.Minute
+
+// lately это последние продажи за пару часов, самые новые первыми.
+func lately(sales []Sale, now time.Time) []Sale {
+	var out []Sale
+	for _, s := range sales {
+		if s.Time.Age(now) <= 2*time.Hour {
+			out = append(out, s)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Time > out[j].Time })
+	return out[:min(len(out), 15)]
+}
+
+// quiet говорит, что вещь вдруг перестали покупать: обычно следующую продажу
+// столько не ждут. Значит, прежняя цена людей уже не устраивает.
+func quiet(sales []Sale, covered float64, now time.Time) bool {
+	if len(sales) == 0 {
+		return true
+	}
+	last := sales[0].Time.Age(now)
+	for _, s := range sales {
+		last = min(last, s.Time.Age(now))
+	}
+	usual := time.Duration(covered * 24 / float64(len(sales)) * float64(time.Hour))
+	return last > max(2*time.Hour, 6*usual)
+}
+
+// falling говорит, что цена валится: за последние минуты такие же вещи одну за другой
+// выставляют всё дешевле. Один дешёвый лот или несколько по одной цене это удача, а
+// ступеньки вниз это обвал, и в игре уже наверняка есть лоты ещё дешевле.
+func falling(kind func(Lot) bool, lots []Lot, base float64, now time.Time) bool {
+	floor := base
+	var fresh []float64
+	for _, l := range lots {
+		if l.Buyout <= 0 || l.From == 0 || !kind(l) {
+			continue
+		}
+		if l.From.Age(now) <= lotLag+20*time.Minute {
+			fresh = append(fresh, l.Unit())
+		} else {
+			floor = math.Min(floor, l.Unit())
+		}
+	}
+	sort.Float64s(fresh)
+	steps, at := 0, 0.0
+	for _, u := range fresh {
+		if u < floor*.93 && u > at*1.05 {
+			steps, at = steps+1, u
+		}
+	}
+	return steps >= 2
 }
 
 // livePrice говорит, почём берут прямо сейчас. Обычная оценка смотрит на
@@ -136,6 +193,10 @@ func quoteLot(lot Lot, self int, lots []Lot, sales []Sale, o quoteOpts) (Quote, 
 		}
 		use, q.Rough = loose, true
 	}
+	covered := math.Min(math.Max(o.Covered, 1.0/24), o.Days)
+	if quiet(use, covered, o.Now) {
+		q.Rough = true
+	}
 	us := units(use)
 	q.Sales = len(use)
 	q.Median = quantile(us, 0.5)
@@ -153,6 +214,14 @@ func quoteLot(lot Lot, self int, lots []Lot, sales []Sale, o quoteOpts) (Quote, 
 	}
 	if len(fresh) >= 5 {
 		base = math.Min(base, quantile(units(fresh), 0.5))
+	}
+	// А после обновления игры она может рухнуть и за час.
+	last := lately(use, o.Now)
+	if len(last) >= 3 {
+		base = math.Min(base, quantile(units(last), 0.5))
+	}
+	if len(last) < 10 { // если берут каждые десять минут, продажи сами всё скажут
+		q.Falls = falling(func(l Lot) bool { return l.V == lot.V && bucket(l.Amount) == bucket(lot.Amount) }, lots, base, o.Now)
 	}
 
 	// Дороже конкурентов не продать.
@@ -174,7 +243,6 @@ func quoteLot(lot Lot, self int, lots []Lot, sales []Sale, o quoteOpts) (Quote, 
 			q.Ahead++
 		}
 	}
-	covered := math.Min(math.Max(o.Covered, 1.0/24), o.Days)
 	q.PerDay = float64(len(use)) / covered
 	return q, true
 }
@@ -242,7 +310,7 @@ func findDeals(id string, lots []Lot, sales []Sale, o quoteOpts, feePct float64)
 			continue
 		}
 		q, ok := quoteLot(l, i, lots, sales, o)
-		if !ok || q.Sell <= 0 {
+		if !ok || q.Sell <= 0 || q.Falls {
 			continue
 		}
 		d := makeDeal(id, l, q, feePct)

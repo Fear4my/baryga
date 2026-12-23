@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -527,17 +528,25 @@ func TestCacheFile(t *testing.T) {
 	a.mu.Lock()
 	s := a.st[id]
 	s.sales = []Sale{{Price: 100, Time: stamp(now.Add(-time.Hour)), V: v, Amount: 7}, {Price: 90, Time: stamp(now.Add(-2 * time.Hour)), V: Variant{Q: -1}, Amount: 1}}
+	for i := range 6 {
+		s.sales = append(s.sales, Sale{Price: 90, Time: stamp(now.Add(-time.Duration(3+i) * time.Hour)), V: Variant{Q: -1}, Amount: 1})
+	}
 	s.histAt, s.scanned, s.covered, s.perDay, s.total = now, now, 2, 9, 5
-	s.lots = []Lot{{Buyout: 70, End: stamp(now.Add(time.Hour)), V: v, Amount: 3, Blocked: true}}
-	s.deals = []Deal{{Key: "k", ID: id, Buy: 70, Percent: 12}}
+	s.lots = []Lot{{Buyout: 70, End: stamp(now.Add(time.Hour)), V: v, Amount: 3, Blocked: true},
+		{Buyout: 50, From: stamp(now.Add(-time.Hour)), End: stamp(now.Add(time.Hour)), V: Variant{Q: -1}, Amount: 1}}
+	s.deals = findDeals(id, s.lots, s.sales, a.opts(s, now), a.cfg.Fee)
+	if len(s.deals) != 1 {
+		t.Fatal(s.deals)
+	}
+	deal, lots := s.deals[0], slices.Clone(s.lots)
 	want := append([]Sale{}, s.sales...)
 	a.mu.Unlock()
 	a.saveCache()
 
 	b := mk("RU")
 	got := b.st[id]
-	if len(got.sales) != 2 || got.sales[0] != want[0] || got.sales[1] != want[1] || got.perDay != 9 || !got.histAt.Equal(now) || !got.scanned.Equal(now) ||
-		got.total != 5 || len(got.lots) != 1 || got.lots[0].V != v || got.lots[0].Buyout != 70 || !got.lots[0].Blocked || len(got.deals) != 1 || got.deals[0].Key != "k" {
+	if !slices.Equal(got.sales, want) || got.perDay != 9 || !got.histAt.Equal(now) || !got.scanned.Equal(now) ||
+		got.total != 5 || !slices.Equal(got.lots, lots) || len(got.deals) != 1 || got.deals[0] != deal {
 		t.Fatalf("вспомнил не то: %+v", got)
 	}
 	if !b.alive.Equal(now) {

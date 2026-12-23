@@ -2,6 +2,7 @@
 import json,os,sys
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image
+from extra import add
 src,out=sys.argv[1],sys.argv[2]
 L=json.load(open(f'{src}/ru/listing.json'))
 SKIP={'PERSONAL_ON_GET','PERSONAL_DROP_ON_GET'}
@@ -21,6 +22,7 @@ for x in L:
 def conv(j):
     im=Image.open(j[0]).convert('RGBA'); im.thumbnail((112,112),Image.LANCZOS); im.save(j[1],'WEBP',quality=78,method=4)
 with ThreadPoolExecutor(2) as ex: list(ex.map(conv,jobs))
+items,_=add(items) # чего нет в базе, а на аукционе есть
 json.dump(items,open(f'{out}/items.json','w'),ensure_ascii=False,separators=(',',':'))
 ids=[i['id'] for i in items]; low=[i.lower() for i in ids]
 print(len(items),len(set(ids)),len(set(low)),'icons',len(jobs))

@@ -34,6 +34,7 @@ type cachedSale struct {
 
 type cachedLot struct {
 	P, End int64
+	From   int64
 	V      uint16
 	N      int32
 	Off    bool
@@ -96,7 +97,7 @@ func packLots(c *cachedItem, lots []Lot, at map[Variant]uint16) []cachedLot {
 	var out []cachedLot
 	for _, l := range lots[:min(len(lots), lotsKept)] {
 		if i, ok := c.kindOf(l.V, at); ok {
-			out = append(out, cachedLot{l.Buyout, int64(l.End), i, l.Amount, l.Blocked})
+			out = append(out, cachedLot{l.Buyout, int64(l.End), int64(l.From), i, l.Amount, l.Blocked})
 		}
 	}
 	return out
@@ -217,6 +218,10 @@ func (a *App) loadCache() {
 		kinds := make([]Variant, len(c.Kinds))
 		for i, k := range c.Kinds {
 			kinds[i] = Variant{Q: k.Q, P: k.P, Bonus: bonusOf(k.Bonus)}
+			if k.Q < 0 && catOf(id) == "art" {
+				// Раньше Барыч не знал, что это артефакт. Без качества значит обычный.
+				kinds[i].Q, c.Deals, c.Picks = 0, nil, nil
+			}
 		}
 		s.sales, s.covered, s.histAt, s.perDay = c.unpack(c.Sales, kinds), c.Covered, c.HistAt, c.PerDay
 		s.deep, s.deepAt, s.deepCov = c.unpack(c.Deep, kinds), c.DeepAt, c.DeepCov
@@ -230,12 +235,23 @@ func (a *App) loadCache() {
 		if time.Since(c.Scanned) < dealLife {
 			for _, l := range c.Lots {
 				if int(l.V) < len(kinds) {
-					s.lots = append(s.lots, Lot{Buyout: l.P, End: Stamp(l.End), V: kinds[l.V], Amount: l.N, Blocked: l.Off})
+					s.lots = append(s.lots, Lot{Buyout: l.P, From: Stamp(l.From), End: Stamp(l.End), V: kinds[l.V], Amount: l.N, Blocked: l.Off})
 				}
 			}
 			s.deals, s.sharps, s.picks = c.Deals, c.Sharps, c.Picks
 			// До версии 1.18 тут лежали и лоты под заточку.
 			s.picks = slices.DeleteFunc(s.picks, func(d Deal) bool { return d.To > 0 })
+		}
+		// До версии 1.21 одни и те же продажи записывались по нескольку раз.
+		s.sales, _ = firstOnly(s.sales)
+		if deep, cut := firstOnly(s.deep); cut {
+			s.deep, s.deepAt, s.deepCov, s.need, s.picks = deep, time.Time{}, 0, nil, nil
+		}
+		if len(s.deals) > 0 { // правила с тех пор могли стать строже
+			good := findDeals(id, s.lots, s.sales, a.opts(s, c.Scanned), a.cfg.Fee)
+			s.deals = slices.DeleteFunc(s.deals, func(d Deal) bool {
+				return !slices.ContainsFunc(good, func(g Deal) bool { return g.Key == d.Key })
+			})
 		}
 		n++
 	}

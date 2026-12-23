@@ -87,6 +87,8 @@ type walletView struct {
 	Earned   int64     `json:"earned"`
 	Mail     int64     `json:"mail"`  // ждёт на почте
 	Total    int64     `json:"total"` // карман, почта и товар вместе
+	Took     int64     `json:"took"`  // сколько забрали с почты в последний раз
+	TookAt   int64     `json:"tookAt"`
 	Hold     []holding `json:"hold"`
 	Sold     []holding `json:"sold"`
 	Capital  []Point   `json:"capital"`
@@ -225,7 +227,7 @@ func (a *App) view() stateView {
 		v.Sharps = v.Sharps[:200]
 	}
 
-	wv := walletView{Known: w.Known, Seen: w.Seen, Balance: w.Balance, Invested: w.invested(), Earned: w.earned(), Mail: w.mail(), Total: w.total(),
+	wv := walletView{Known: w.Known, Seen: w.Seen, Balance: w.Balance, Invested: w.invested(), Earned: w.earned(), Mail: w.mail(), Total: w.total(), Took: w.Took, TookAt: w.TookAt,
 		Hold: []holding{}, Sold: []holding{}, Capital: append([]Point{}, w.Capital...)}
 	for i := len(w.Purchases) - 1; i >= 0; i-- {
 		p := w.Purchases[i]
@@ -259,7 +261,7 @@ func (a *App) view() stateView {
 		"hasWebhook": c.Webhook != "", "discordOn": c.DiscordOn, "minPercent": c.MinPercent, "artPercent": c.ArtPercent, "minProfit": c.MinProfit,
 		"auto": c.Auto, "either": c.Either, "fee": c.Fee, "reserve": c.Reserve, "days": c.Days, "minSales": c.MinSales,
 		"off": append([]string{}, c.Off...), "gearRanks": append([]string{}, c.GearRanks...), "artRanks": append([]string{}, c.ArtRanks...), "banned": append([]string{}, c.Banned...), "paint": c.Paint, "sound": c.Sound, "fatOn": c.FatOn, "fatPercent": c.FatPercent, "fatProfit": c.FatProfit, "fatSound": c.FatSound, "paused": c.Paused, "background": c.Background, "copy": c.Copy,
-		"hasOverlay": a.over != nil, "sharpOn": c.SharpOn, "sharpTo": c.SharpTo, "sharpCost": c.SharpCost, "farmOn": c.FarmOn, "farm": append([]string{}, c.Farm...), "farmList": farmList, "stashOn": c.StashOn, "stashList": stashList, "farmPercent": c.FarmPercent, "overlay": c.Overlay, "overlayKey": c.OverlayKey, "overlayZoom": c.OverlayZoom, "overlayKeys": overlayKeys, "pickKey": pickKey(c.OverlayKey), "readMoney": c.ReadMoney, "overlayErr": ""}
+		"hasOverlay": a.over != nil, "sharpOn": c.SharpOn, "sharpTo": c.SharpTo, "sharpCost": c.SharpCost, "farmOn": c.FarmOn, "farm": append([]string{}, c.Farm...), "farmList": farmList, "stashOn": c.StashOn, "stashList": stashList, "farmPercent": c.FarmPercent, "overlay": c.Overlay, "overlayKey": c.OverlayKey, "overlayZoom": c.OverlayZoom, "overlayKeys": overlayKeys, "pickKey": pickKey(c.OverlayKey), "readMoney": c.ReadMoney, "lotsKnown": c.LotsAt[2] > 0, "overlayErr": ""}
 	if a.over != nil {
 		v.Config["overlayErr"] = a.over.problem()
 	}

@@ -167,8 +167,9 @@ func (a *App) seeMoney(v int64) bool {
 	if w.Known && v < w.Balance {
 		a.drops = append(a.drops, drop{w.Balance - v, time.Now()})
 	}
-	if w.Known {
-		w.gotMail(v - w.Balance)
+	if w.Known && v > w.Balance {
+		a.gains = append(slices.DeleteFunc(a.gains, func(g drop) bool { return g.sum == 0 || time.Since(g.at) > time.Hour }), drop{v - w.Balance, time.Now()})
+		a.gotMail()
 	}
 	w.Known, w.Balance = true, v
 	w.mark()

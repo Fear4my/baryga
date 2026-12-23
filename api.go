@@ -165,6 +165,7 @@ type apiHost struct {
 }
 
 type apiMarket struct {
+	pager
 	mu                 sync.Mutex
 	hosts              []*apiHost
 	region, id, secret string
@@ -183,12 +184,16 @@ func newAPI(bases, region, id, secret string, lim *limiter) *apiMarket {
 }
 
 // host выбирает адрес: лучше целый, потом неполный, потом тот, что отдохнул дольше всех.
-func (a *apiMarket) host() *apiHost {
+// skip это адреса, где сейчас лежит не та страница. Если остались только они, вернёт nil.
+func (a *apiMarket) host(skip map[*apiHost]bool) *apiHost {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := time.Now()
 	var part, old *apiHost
 	for _, h := range a.hosts {
+		if skip[h] {
+			continue
+		}
 		if now.After(h.down) {
 			if !h.broken {
 				return h
@@ -203,6 +208,9 @@ func (a *apiMarket) host() *apiHost {
 	}
 	if part != nil {
 		return part
+	}
+	if len(skip) > 0 {
+		return nil
 	}
 	return old
 }
@@ -254,11 +262,20 @@ func (a *apiMarket) checkWhole(h *apiHost, got, offset, total int) bool {
 func (a *apiMarket) Universe() []string { return nil }
 func (a *apiMarket) Demo() bool         { return false }
 
-// get спрашивает аукцион. size достаёт из ответа, сколько пришло и сколько всего.
-func (a *apiMarket) get(ctx context.Context, path string, q url.Values, offset int, out any, size func() (int, int)) error {
+// get спрашивает аукцион. look говорит, что за страница пришла.
+func (a *apiMarket) get(ctx context.Context, path string, q url.Values, offset int, out any, look func() sheet) error {
 	var last error
+	skip := map[*apiHost]bool{}
+	for _, h := range a.hosts {
+		if a.taken(h.url, path, offset) {
+			skip[h] = true
+		}
+	}
 	for try := 0; try < len(a.hosts)+2; try++ {
-		h := a.host()
+		h := a.host(skip)
+		if h == nil {
+			return errPage
+		}
 		if err := a.lim.wait(ctx); err != nil {
 			return err
 		}
@@ -293,7 +310,12 @@ func (a *apiMarket) get(ctx context.Context, path string, q url.Values, offset i
 				last = a.markDown(h, fmt.Errorf("непонятный ответ: %w", err))
 				continue
 			}
-			if got, total := size(); !a.checkWhole(h, got, offset, total) {
+			s := look()
+			if !a.right(h.url, path, offset, res.Header, s) {
+				skip[h], last = true, errPage
+				continue
+			}
+			if !a.checkWhole(h, s.got, offset, s.total) {
 				last = errOffline
 				continue // есть адрес получше, спросим его
 			}
@@ -369,13 +391,22 @@ func (a *apiMarket) Lots(ctx context.Context, item string, offset int) ([]Lot, i
 		Lots  []struct {
 			Amount int            `json:"amount"`
 			Buyout int64          `json:"buyoutPrice"`
+			Start  int64          `json:"startPrice"`
+			Bid    int64          `json:"currentPrice"`
+			From   time.Time      `json:"startTime"`
 			End    time.Time      `json:"endTime"`
 			Add    map[string]any `json:"additional"`
 		} `json:"lots"`
 	}
 	q := url.Values{"limit": {itoa(pageSize)}, "offset": {itoa(int64(offset))}, "sort": {"buyout_price"},
 		"order": {"asc"}, "additional": {"true"}}
-	if err := a.get(ctx, a.path(item, "lots"), q, offset, &r, func() (int, int) { return len(r.Lots), r.Total }); err != nil {
+	if err := a.get(ctx, a.path(item, "lots"), q, offset, &r, func() sheet {
+		s := sheet{got: len(r.Lots), total: r.Total}
+		if s.got > 0 {
+			s.first, s.mid = r.Lots[0].Buyout, r.Lots[s.got/2].Buyout
+		}
+		return s
+	}); err != nil {
 		return nil, 0, err
 	}
 	out := make([]Lot, 0, len(r.Lots))
@@ -384,7 +415,10 @@ func (a *apiMarket) Lots(ctx context.Context, item string, offset int) ([]Lot, i
 			l.Amount = 1
 		}
 		blocked := truthy(l.Add["sell_is_blocked"])
-		out = append(out, Lot{Amount: int32(l.Amount), Buyout: l.Buyout, End: stamp(l.End),
+		if l.Bid <= l.Start {
+			l.Bid = 0 // похоже, это ещё не ставка, а начальная цена
+		}
+		out = append(out, Lot{Amount: int32(l.Amount), Buyout: l.Buyout, Bid: l.Bid, From: stamp(l.From), End: stamp(l.End),
 			V: parseVariant(catOf(item), l.Add), Blocked: blocked})
 	}
 	return out, r.Total, nil
@@ -413,7 +447,13 @@ func (a *apiMarket) History(ctx context.Context, item string, offset int) ([]Sal
 		} `json:"prices"`
 	}
 	q := url.Values{"limit": {itoa(pageSize)}, "offset": {itoa(int64(offset))}, "additional": {"true"}}
-	if err := a.get(ctx, a.path(item, "history"), q, offset, &r, func() (int, int) { return len(r.Prices), r.Total }); err != nil {
+	if err := a.get(ctx, a.path(item, "history"), q, offset, &r, func() sheet {
+		s := sheet{got: len(r.Prices), total: r.Total}
+		if s.got > 0 { // новые идут первыми
+			s.first, s.mid = -r.Prices[0].Time.UnixMilli(), -r.Prices[s.got/2].Time.UnixMilli()
+		}
+		return s
+	}); err != nil {
 		return nil, 0, err
 	}
 	out := make([]Sale, 0, len(r.Prices))

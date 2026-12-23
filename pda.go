@@ -522,10 +522,13 @@ func (t *textFont) readRow(img *image.RGBA, names []pdaName, x0, top, k float64)
 	l.Rank = rankByColor(ink)
 	if ok {
 		l.IDs, l.Plus = n.ids, n.plus
+		if it := itemByID[l.IDs[0]]; it != nil && it.Icon == "" {
+			l.Pic = rowPicture(img, x0, top, k)
+		}
 	} else if s := t.knownSpelling(p, ox+pdaNameX*k, oy+pdaNameY*k); s != "" {
 		// Такой вещи в базе ещё нет, поэтому запоминаем, как она выглядит.
 		l.IDs = []string{newID + s}
-		l.Pic = cutPicture(img, image.Rect(int(x0-pdaIcon*k)+1, int(top)+1, int(x0)-1, int(top+(pdaRow-2)*k)))
+		l.Pic = rowPicture(img, x0, top, k)
 	} else {
 		return l, false
 	}
@@ -569,6 +572,10 @@ func (t *textFont) readRow(img *image.RGBA, names []pdaName, x0, top, k float64)
 		l.Amount = t.readAmount(img, x0, top, k)
 	}
 	return l, true
+}
+
+func rowPicture(img *image.RGBA, x0, top, k float64) string {
+	return cutPicture(img, image.Rect(int(x0-pdaIcon*k)+1, int(top)+1, int(x0)-1, int(top+(pdaRow-2)*k)))
 }
 
 func parseLeft(s string) (d time.Duration) {

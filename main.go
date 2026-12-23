@@ -55,7 +55,7 @@ func logf(f string, args ...any) {
 }
 
 // appVersion при выпуске подставляется из номера версии на GitHub.
-var appVersion = "1.20"
+var appVersion = "1.21"
 
 type instance struct {
 	Host  string `json:"host"`

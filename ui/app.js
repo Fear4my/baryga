@@ -63,7 +63,7 @@ const rankName = (id, q) => { const it = byId[id] || {}; return (it.c === 'art' 
 const rankNo = d => RORD.indexOf(rankName(d.id, d.q));
 const rankChips = (k, on, label) => `<div class="rks" role="group" aria-label="${label}">${RORD.map(r => `<button class="rk rk-${r}" data-rank="${k}:${r}" aria-pressed="${on.includes(r)}">${RANKS[r]}</button>`).join('')}</div>`;
 function slot(id, q) {
-  const it = byId[id] || {}, shot = isNew(id) && [...S.wallet.hold, ...S.wallet.sold].find(p => p.id === id && p.pic);
+  const it = byId[id] || {}, shot = !it.i && [...S.wallet.hold, ...S.wallet.sold].find(p => p.id === id && p.pic);
   return `<span class="slot rk-${esc(rankName(id, q))}">${it.i ? `<img src="/icons/${esc(id)}.webp" alt="" loading="lazy">` : shot ? `<img src="data:image/png;base64,${esc(shot.pic)}" alt="">` : ''}</span>`;
 }
 const subOf = d => [byId[d.id] && byId[d.id].c === 'art' || d.p > 0 ? variant(d.q, d.p) : '', d.to ? `точить до${nb}+${d.to}` : '', d.amount > 1 ? num(d.amount) + nb + 'шт.' : ''].filter(Boolean).join(', ');
@@ -387,8 +387,9 @@ function paintCheck() {
     } else if (d.capped) why.push(`Обычно уходит по ${rub(d.median)}, но сейчас другие продают дешевле, поэтому цену считаю ниже.`);
     else if (d.sellUnit < d.median * .985) why.push(`За последние дни уходило по ${rub(d.median)}, но цена проседает, беру нижнюю.`);
     if (!d.to) why.push(`Оценка по ${d.sales} ${plural(d.sales, 'продаже', 'продажам', 'продажам')}, в день уходит примерно ${d.perDay >= 1.5 ? num(d.perDay) : dec(d.perDay, 1)}.${d.ahead ? ` Перед тобой в очереди ${d.ahead} ${plural(d.ahead, 'лот', 'лота', 'лотов')} дешевле.` : ''}`);
-    if (d.rough) why.unshift('<span class="warn">Точно таких продаж мало, оценка грубая.</span>');
+    if (d.rough) why.unshift('<span class="warn">Точно таких продаж мало или их давно не было, оценка грубая.</span>');
     if (d.bonus) why.push('У предмета есть доп. свойства, глянь их в игре перед покупкой.');
+    why.push('Новые лоты аукцион показывает мне только через 10 минут, поэтому сначала глянь в игре, нет ли дешевле.');
     h = `<div class="check"><div class="head">${slot(d.id, d.q)}<div><h2>${esc(it.n || d.id)}</h2><p>${esc(subOf(d))}${subOf(d) ? ', ' : ''}лот ещё ${left(d.ends)}</p></div></div>
       ${findBox(d)}
       <div class="ln"><span>Купить</span><i></i><b>${rub(d.buy)}</b></div>
@@ -596,6 +597,8 @@ const costHTML = p => p.noCost ? `<input class="in" data-cost="${p.n}" aria-labe
 function lotState(p) {
   if (isNew(p.id)) return '<div class="sub">Этой вещи ещё нет в официальной базе, поэтому за ценой не слежу. Продашь, отметь сам.</div>';
   if (p.gone) return '<div class="hit">Пропал с аукциона, проверяю, купили ли</div>';
+  if (!p.exact) return `<div class="sub">${S.now - p.listAt < 12 * 6e4 ? 'Новые лоты аукцион показывает минут через десять, жду' : 'На аукционе его пока не вижу, ищу'}</div>`;
+  if (p.bid) return `<div class="hit">Есть ставка: ${rub(p.bid)}</div>`;
   if (p.told) return '<div class="hit">Цена взлетела, можно переставить дороже</div>';
   if (p.cheaper) return `<div class="down">Дешевле твоего: ${num(p.cheaper)}, самый дешёвый за ${rub(p.best * p.amount)}</div>`;
   return p.checked ? '<div class="sub">Дешевле никого нет</div>' : '';
@@ -607,10 +610,13 @@ function mailHTML(w, lots) {
   if (!got.length && !lost.length && !lots.length) return '';
   const names = l => l.map(p => esc(nameOf(p.id))).join(', '), gone = lots.filter(p => p.gone), seen = lots.filter(p => p.exact && !p.gone);
   const m = seen.length ? (S.now - Math.min(...seen.map(p => p.live))) / 6e4 : 0;
-  const ago = !seen.length ? '' : m < 2 ? 'Проверял только что.' : m < 60 ? `Проверял ${Math.round(m)} мин назад.` : `Проверял ${when(S.now - m * 6e4)}.`;
-  const say = got.length ? '' : `<p>${gone.length || lost.length ? '' : `<strong>${last ? 'Новых продаж нет' : 'Пока ничего не продалось'}.</strong> `}${ago}${last ? ` Последняя: ${esc(nameOf(last.id))} за ${rub(last.sold)}, ${when(last.soldAt)}.` : ''}</p>`;
+  const watch = !lots.length ? '' : `Слежу за ${lots.length === 1 ? 'твоим лотом' : num(lots.length) + ' твоими лотами'}, ${seen.length === lots.length ? (lots.length === 1 ? 'он' : 'все') + ' на аукционе' : `на аукционе вижу ${num(seen.length)}`}. `;
+  const ago = watch + (!seen.length ? '' : m < 2 ? 'Проверял только что.' : m < 60 ? `Проверял ${Math.round(m)} мин назад.` : `Проверял ${when(S.now - m * 6e4)}.`);
+  const eye = S.config.hasOverlay && S.config.overlay && S.config.readMoney && w.seen; // баланс вижу сам, кнопка почти не нужна
+  const took = w.tookAt ? ` Почту ты забрал ${when(w.tookAt)}, пришло ${rub(w.took)}.` : '';
+  const say = got.length ? '' : `<p>${gone.length || lost.length ? '' : `<strong>${last ? 'Новых продаж нет' : 'Пока ничего не продалось'}.</strong> `}${ago}${last ? ` Последняя: ${esc(nameOf(last.id))} за ${rub(last.sold)}, ${when(last.soldAt)}.` : ''}${took}</p>`;
   const rows = got.map(p => `<tr data-n="${p.n}"><td><div class="who">${slot(p.id, p.q)}<div><span class="name">${esc(nameOf(p.id))}</span><div class="sub">${[subOf(p), 'продано ' + when(p.soldAt)].filter(Boolean).join(', ')}</div></div></div></td><td>${rub(p.sold)}</td><td><b>${rub(p.mail)}</b></td><td class="${p.noCost ? '' : p.net >= p.buy ? 'up' : 'down'}">${p.noCost ? '' : plus(p.net - p.buy)}</td><td class="acts"><button class="link" data-act="unsell">Не продал</button></td></tr>`).join('');
-  return `<section class="mail"><h2>Почта</h2><div class="ledger"><div>Сейчас на почте<b>${rub(w.mail)}</b></div>${got.length || lost.length ? `<button class="btn" data-act="mail">${got.length ? 'Забрал' : 'Понял'}</button>` : ''}</div>${say}
+  return `<section class="mail"><h2>Почта</h2><div class="ledger"><div>Сейчас на почте<b>${rub(w.mail)}</b></div>${got.length || lost.length ? `<button class="${eye && got.length ? 'link' : 'btn'}" data-act="mail">${!got.length ? 'Понял' : eye ? 'Уже забрал' : 'Забрал'}</button>` : ''}</div>${say}${got.length && eye ? '<p class="dim under">Заберёшь в игре, обнулю сам, как только увижу твой баланс в инвентаре или в планшете.</p>' : ''}
     ${gone.length ? `<p class="hit">Только что ${plural(gone.length, 'пропал', 'пропали', 'пропали')} с аукциона, проверяю, купили ли: ${names(gone)}.</p>` : ''}
     ${lost.length ? `<p>Не пойму, купили или нет: ${names(lost)}. Если сам не снимал, глянь в игре.</p>` : ''}
     ${rows ? `<div class="wide-t"><table><thead><tr><th>Что продалось</th><th>Продал за</th><th>Пришло на почту</th><th>Чистыми</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}</section>`;
@@ -636,7 +642,8 @@ function stockHTML() {
       <td><button class="link" data-act="unbuy">Отменить</button></td></tr>`;
   }).join('');
   const sold = w.sold.map(p => `<tr data-n="${p.n}"><td><div class="who">${slot(p.id, p.q)}<div><span class="name">${esc(nameOf(p.id))}</span><div class="sub">${[subOf(p), when(p.soldAt)].filter(Boolean).join(', ')}</div></div></div></td><td>${costHTML(p)}</td><td>${rub(p.sold)}</td><td>${rub(p.net)}</td><td class="${p.noCost ? '' : p.net >= p.buy ? 'up' : 'down'}">${p.noCost ? '' : plus(p.net - p.buy)}</td><td>${p.auto ? '<button class="link" data-act="unsell">Не продал</button>' : ''}</td></tr>`).join('');
-  const how = `Открой в планшете «Мои лоты» и нажми ${esc(S.config.overlayKey)}: прочитаю их с экрана и добавлю сюда. Если страниц несколько, нажми на каждой.`;
+  const how = S.config.lotsKnown ? `Открой в планшете «Мои лоты» на пару секунд, прочитаю сам. Не записал, тогда нажми ${esc(S.config.overlayKey)}.`
+    : `Открой в планшете «Мои лоты» и нажми ${esc(S.config.overlayKey)}: прочитаю их с экрана и добавлю сюда. Дальше буду читать сам, нажимать не надо.`;
   return `<h1>Покупки</h1><p class="lead">Нажимай «Купил» в сделках, а тут отмечай, за сколько продал. Баланс сойдётся сам, комиссию вычту.</p>
     <div class="ledger">${w.known ? `<div>Всего у тебя<b>${rub(w.total)}</b></div>` : ''}<div>Лежит в товаре<b>${rub(w.invested)}</b></div>${lots.length ? `<div>Стоит на аукционе<b>${rub(lots.reduce((s, p) => s + p.list, 0))}</b></div>` : ''}<div>Заработано на перепродаже<b>${rub(w.earned)}</b></div></div>
     ${S.blurry && S.badLots ? blurryHTML() : ''}

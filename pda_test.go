@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"math"
 	"math/rand"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -71,11 +72,11 @@ func TestReadLots(t *testing.T) {
 func TestSpell(t *testing.T) {
 	green := color.RGBA{124, 238, 124, 255}
 	for _, k := range []float64{1, 1440. / 1080} {
-		page, _ := readLots(fakePDA([]fakeLot{{"Кейс Ёлочки", green, 90000, "5 ч 1 мин 2 с"}, {"Ящик рыб", green, 7000, "31 с"}, {"Реагенты", green, 50000, "7 ч 5 мин 0 с"}}, k, 5))
+		page, _ := readLots(fakePDA([]fakeLot{{"Кейс Снеговика", green, 90000, "5 ч 1 мин 2 с"}, {"Ящик рыб", green, 7000, "31 с"}, {"Реагенты", green, 50000, "7 ч 5 мин 0 с"}}, k, 5))
 		if len(page.Lots) != 3 {
 			t.Fatal(k, page.Rows, len(page.Lots))
 		}
-		for i, want := range []string{"?Кейс Ёлочки", "?Ящик рыб", byName(t, "Реагенты")} {
+		for i, want := range []string{"?Кейс Снеговика", "?Ящик рыб", byName(t, "Реагенты")} {
 			if l := page.Lots[i]; l.IDs[0] != want || (l.Pic != "") != unknown(want) || l.Left == 0 {
 				t.Errorf("масштаб %.2f: ждал %s, прочитал %+v", k, want, l.IDs)
 			}
@@ -91,6 +92,72 @@ func TestSpell(t *testing.T) {
 		if s, bad := f.spell(p, float64(x0-px)+pdaNameX*k, float64(tops[i]-py)+pdaNameY*k, pdaEm*k); s != want || bad > .05 {
 			t.Errorf("прочитал %q вместо %q, %.3f", s, want, bad)
 		}
+	}
+}
+
+// Подарки, протоартефакты и прочее, чего нет в официальной базе. Компоненты
+// отличаются одним словом, и путать их нельзя: цены у них разные.
+func TestExtraItems(t *testing.T) {
+	var extra []Item
+	for _, it := range items {
+		if it.Icon == "" {
+			extra = append(extra, it)
+		}
+	}
+	names := map[string]bool{}
+	for _, it := range extra {
+		names[it.Name] = true
+		if strings.Contains(it.Name, "уровня Ёлочки") {
+			t.Error("такого кейса больше нет:", it.Name)
+		}
+	}
+	for _, n := range []string{"Кейс Ёлочки", "Скромный подарок", "Маленький подарок", "Обычный подарок", "Большой подарок", "Огромный подарок", "Протоартефакт", "Контейнер «Фарадей»", "Ящик «Рыб»"} {
+		if !names[n] {
+			t.Error("нет в списке:", n)
+		}
+	}
+	white, f := color.RGBA{230, 230, 230, 255}, loadTahoma()[0]
+	for _, k := range []float64{1, 1440. / 1080} {
+		for from := 0; from < len(extra); from += 9 {
+			part, lots := extra[from:min(from+9, len(extra))], []fakeLot{}
+			for i, it := range part {
+				s := it.Name
+				for r := []rune(s); f.width(s) > pdaNameMax; { // длинное игра обрезает
+					r = r[:len(r)-1]
+					s = string(r) + "..."
+				}
+				lots = append(lots, fakeLot{s, white, int64(1000 + i), "5 ч 1 мин 2 с"})
+			}
+			page, _ := readLots(fakePDA(lots, k, 5))
+			if len(page.Lots) != len(part) {
+				t.Fatalf("масштаб %.2f: прочитал %d из %d", k, len(page.Lots), len(part))
+			}
+			for i, l := range page.Lots {
+				if it := part[i]; !slices.Contains(l.IDs, it.ID) || (f.width(it.Name) <= pdaNameMax && len(l.IDs) != 1) || l.Pic == "" {
+					t.Errorf("масштаб %.2f: ждал %s, прочитал %v", k, it.Name, l.IDs)
+				}
+			}
+		}
+	}
+	// Лот, который Барыч раньше прочитал по буквам, теперь привяжется к номеру.
+	a, m := lotsApp(t)
+	gift, w := byName(t, "Огромный подарок"), a.wallet()
+	at := time.Now()
+	w.Purchases = []Purchase{
+		{N: 1, ID: "?Огромный подарок", Q: -1, Amount: 1, List: 90000, ListAt: at.Add(-time.Hour).UnixMilli(), Ends: at.Add(5 * time.Hour).UnixMilli(), Pic: "AAAA", NoCost: true},
+		{N: 2, ID: "?Ящик рыб", Q: -1, Amount: 1, List: 5, NoCost: true},
+		{N: 3, ID: "?Кейс ёлочки", Q: -1, Amount: 1, List: 5, NoCost: true}}
+	a.learn()
+	if w.Purchases[0].ID != gift || w.Purchases[0].Pic != "AAAA" || w.Purchases[1].ID != byName(t, "Ящик «Рыб»") || w.Purchases[2].ID != byName(t, "Кейс Ёлочки") {
+		t.Fatalf("%+v", w.Purchases)
+	}
+	// И то, что его уже купили, Барыч узнает из истории.
+	m.lots[gift] = []Lot{{Buyout: 99000, Amount: 1, V: Variant{Q: -1}, End: stamp(at.Add(time.Hour))}}
+	m.sales[gift] = []Sale{{Price: 90000, Amount: 1, V: Variant{Q: -1}, Time: stamp(at.Add(-20 * time.Minute))}}
+	a.track(gift)
+	scanNow(t, a, gift)
+	if p := w.Purchases[0]; p.Sold != 90000 || p.Mail == 0 {
+		t.Errorf("продажу не нашёл: %+v", p)
 	}
 }
 

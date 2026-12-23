@@ -646,7 +646,7 @@ func (m *overlayModel) detail(c *canvas, t theme, d Deal, y float64, zone func(x
 	c.box(x, y+1, w, 144, 4, t.paper)
 	tip := "Нажми на лот, название скопируется."
 	if m.copied {
-		tip = "Название скопировано, вставь в поиск."
+		tip = "Вставь в поиск и глянь, нет ли дешевле."
 	}
 	it := itemByID[d.ID]
 	var chips []struct {

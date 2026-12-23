@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"image"
+	"image/draw"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -284,15 +287,161 @@ func TestLotFate(t *testing.T) {
 	}
 }
 
+// TestWhoseSale: в истории продаж имён нет. Твой ли лот купили или чужой такой же,
+// Барыч должен понять сам, а если понять нельзя, честно сказать «не пойму».
+func TestWhoseSale(t *testing.T) {
+	const price = 60000
+	hour, now := time.Hour, time.Now()
+	plain := Variant{Q: -1}
+	for _, c := range []struct {
+		name  string
+		p     Purchase        // твой лот
+		mine  bool            // стоит ли он ещё на аукционе
+		twins []time.Duration // чужие такие же лоты, которые пропали вместе с твоим
+		sales []Sale
+		sold  int64 // за сколько должен считаться проданным
+		maybe bool
+	}{
+		{name: "купили твой", p: Purchase{Exact: true}, sales: []Sale{{Price: price, Time: stamp(now.Add(-time.Minute))}}, sold: price},
+		{name: "сняли сами, а потом купили чужой", p: Purchase{Exact: true}, sales: []Sale{{Price: price, Time: stamp(now.Add(4 * time.Minute))}}, maybe: true},
+		{name: "пропали два, продажа одна", p: Purchase{Exact: true}, twins: []time.Duration{30 * hour}, sales: []Sale{{Price: price, Time: stamp(now.Add(-time.Minute))}}, maybe: true},
+		{name: "пропали два, продажи две", p: Purchase{Exact: true}, twins: []time.Duration{30 * hour}, sales: []Sale{{Price: price, Time: stamp(now.Add(-time.Minute))}, {Price: price, Time: stamp(now.Add(-2 * time.Minute))}}, sold: price},
+		{name: "чужой вернулся сам, купили твой", p: Purchase{Exact: true}, twins: []time.Duration{-time.Minute}, sales: []Sale{{Price: price, Time: stamp(now.Add(-time.Minute))}}, sold: price},
+		{name: "купили раньше, чем увидели на аукционе", p: Purchase{ListAt: now.Add(-13 * time.Minute).UnixMilli()}, sales: []Sale{{Price: price, Time: stamp(now.Add(-9 * time.Minute))}}, sold: price},
+		{name: "выставил недавно, на аукционе ещё не виден, купили чужой такой же", p: Purchase{ListAt: now.Add(-8 * time.Minute).UnixMilli()}, sales: []Sale{{Price: price, Time: stamp(now.Add(-2 * time.Minute))}}},
+		{name: "продали давно, это не твой", p: Purchase{ListAt: now.Add(-13 * time.Minute).UnixMilli()}, sales: []Sale{{Price: price, Time: stamp(now.Add(-17 * time.Minute))}}},
+		{name: "ушёл по ставке", p: Purchase{Exact: true, Bid: 41000, Ends: now.Add(-time.Minute).UnixMilli()}, sales: []Sale{{Price: 41000, Time: stamp(now.Add(-time.Minute))}}, sold: 41000},
+		{name: "ставку перебили в конце", p: Purchase{Exact: true, Bid: 41000, Ends: now.Add(-time.Minute).UnixMilli()}, sales: []Sale{{Price: 45000, Time: stamp(now.Add(-time.Minute))}, {Price: 39000, Time: stamp(now.Add(-time.Minute))}}, sold: 45000},
+		{name: "ставка была, продажи не видно", p: Purchase{Exact: true, Bid: 41000, Ends: now.Add(-time.Minute).UnixMilli()}, maybe: true},
+		{name: "ставка в последнюю минуту", p: Purchase{Exact: true, Ends: now.Add(-time.Minute).UnixMilli()}, sales: []Sale{{Price: 30000, Time: stamp(now.Add(-time.Minute))}}, maybe: true},
+		{name: "время вышло, никто не взял", p: Purchase{Exact: true, Ends: now.Add(-time.Minute).UnixMilli()}},
+		{name: "стоит, а купили чужой такой же", p: Purchase{Exact: true}, mine: true, twins: []time.Duration{30 * hour}, sales: []Sale{{Price: price, Time: stamp(now.Add(-time.Minute))}}},
+	} {
+		a, m := lotsApp(t)
+		re, w := byName(t, "Реагенты"), a.wallet()
+		a.track(re)
+		p := c.p
+		p.N, p.ID, p.Q, p.Amount, p.Buy, p.Bought, p.List = 1, re, -1, 50, 10000, 1, price
+		if p.Exact {
+			p.Live = now.Add(-3 * time.Minute).UnixMilli()
+		}
+		if p.ListAt == 0 {
+			p.ListAt = now.Add(-9 * hour).UnixMilli()
+		}
+		if p.Ends == 0 {
+			p.Ends = now.Add(20 * hour).UnixMilli()
+		}
+		for _, d := range c.twins {
+			p.Twins = append(p.Twins, now.Add(d).UnixMilli())
+		}
+		w.Purchases = []Purchase{p}
+		m.lots[re] = []Lot{{Buyout: 90000, Amount: 50, V: plain, End: stamp(now.Add(5 * hour))}}
+		if c.mine {
+			m.lots[re] = append(m.lots[re], Lot{Buyout: price, Amount: 50, V: plain, End: Stamp(p.Ends)})
+		}
+		for _, x := range c.sales {
+			x.Amount, x.V = 50, plain
+			m.sales[re] = append(m.sales[re], x)
+		}
+		for i := 0; i < 3; i++ {
+			scanNow(t, a, re)
+			if g := &w.Purchases[0]; g.Gone > 0 && i > 0 {
+				g.Gone -= (2 * time.Minute).Milliseconds() // запись о продаже ждём шесть минут
+			}
+		}
+		if g := &w.Purchases[0]; g.Gone > 0 && g.SoldAt == 0 {
+			g.Gone -= (10 * time.Minute).Milliseconds()
+			scanNow(t, a, re)
+		}
+		got := w.Purchases[0]
+		if got.Sold != c.sold || (got.Unsure > 0) != c.maybe || (c.sold > 0 && got.Mail != netOf(c.sold, a.cfg.Fee)) {
+			t.Errorf("%s: продан за %d, на почте %d, не пойму %v", c.name, got.Sold, got.Mail, got.Unsure > 0)
+		}
+		if c.mine && (got.List != price || got.Gone != 0) {
+			t.Errorf("%s: %+v", c.name, got)
+		}
+	}
+}
+
+// Рядом кончается чужой лот с такой же ценой, а твоего на аукционе пока не видно.
+// Чужой за твой принимать нельзя, а свой надо узнать, как только он появится.
+func TestStranger(t *testing.T) {
+	a, m := lotsApp(t)
+	re, at := byName(t, "Реагенты"), time.Now()
+	put := func(left time.Duration) Lot {
+		l := Lot{Buyout: 50000, Amount: 50, V: Variant{Q: -1}, End: stamp(at.Add(left + 400*time.Millisecond))}
+		m.lots[re] = append(m.lots[re], l)
+		return l
+	}
+	see := func(left ...time.Duration) {
+		t.Helper()
+		page := pdaPage{Rows: len(left)}
+		for _, d := range left {
+			page.Lots = append(page.Lots, pdaLot{IDs: []string{re}, Rank: 1, Amount: 50, Price: 50000, Left: d})
+		}
+		if all, _, err := a.seeLots(context.Background(), page, at); err != nil || all != len(left) {
+			t.Fatal(all, err)
+		}
+	}
+	first := put(10 * time.Hour)
+	see(10 * time.Hour) // так Барыч узнал, насколько расходятся часы
+	stranger := put(20*time.Hour + 40*time.Second)
+	see(10*time.Hour, 20*time.Hour)
+	scanNow(t, a, re)
+	find := func(end Stamp) *Purchase {
+		for i := range a.wallet().Purchases {
+			if p := &a.wallet().Purchases[i]; p.Exact && p.Ends == int64(end) {
+				return p
+			}
+		}
+		return nil
+	}
+	if find(first.End) == nil || find(stranger.End) != nil {
+		t.Errorf("взял чужой: %+v", a.wallet().Purchases)
+	}
+	own := put(20 * time.Hour)
+	scanNow(t, a, re)
+	if find(own.End) == nil || find(stranger.End) != nil || len(a.wallet().Purchases) != 2 {
+		t.Errorf("свой не узнал: %+v", a.wallet().Purchases)
+	}
+	if b := newApp(a.dir, ""); b.lotShift != a.lotShift || b.cfg.ShiftAt == 0 {
+		t.Error("поправку часов забыл", b.lotShift, a.lotShift)
+	}
+}
+
+// После первого нажатия Барыч поглядывает только на сам список. По такому кусочку
+// он должен читать лоты не хуже, чем по целому экрану: тогда новые запишутся сами.
+func TestPeekLots(t *testing.T) {
+	for _, name := range []string{"lots", "lots2", "lots3", "lots4"} {
+		img := openPicture(t, "testdata/"+name+".png")
+		full, ok := readLots(img)
+		if !ok || len(full.Lots) == 0 {
+			t.Fatal(name)
+		}
+		cut := image.NewRGBA(image.Rect(0, 0, full.Table.Dx(), full.Table.Dy())) // так снимает экран grab
+		draw.Draw(cut, cut.Rect, img, full.Table.Min, draw.Src)
+		part, ok := readLots(cut)
+		if !ok || len(part.Lots) != len(full.Lots) || part.Money != full.Money {
+			t.Errorf("%s: целиком %d лотов и %d денег, кусочком %d и %d", name, len(full.Lots), full.Money, len(part.Lots), part.Money)
+			continue
+		}
+		for i, l := range part.Lots {
+			if f := full.Lots[i]; l.Price != f.Price || l.Left != f.Left || l.Amount != f.Amount || !slices.Equal(l.IDs, f.IDs) {
+				t.Errorf("%s: %+v вместо %+v", name, l, f)
+			}
+		}
+	}
+}
+
 // TestMail: деньги с продажи лежат на почте, пока их не заберут, и не считаются дважды.
 func TestMail(t *testing.T) {
 	a, _ := lotsApp(t)
 	w := a.wallet()
 	start := func() { // два лота купили: на почте 95 000 и 47 500
-		w.Known, w.Balance, w.Purchases, w.Capital = true, 1000000, nil, nil
+		w.Known, w.Balance, w.Purchases, w.Capital, w.TookAt, a.gains = true, 1000000, nil, nil, 0, nil
 		for i, price := range []int64{100000, 50000} {
 			w.Purchases = append(w.Purchases, Purchase{N: int64(i + 1), ID: "x", Q: -1, Amount: 1, Buy: 40000, List: price, ListAt: 1})
-			a.soldOut(&w.Purchases[i], int64(1000+i))
+			a.soldOut(&w.Purchases[i], saleAt{int64(1000 + i), price})
 		}
 	}
 	check := func(what string, balance, mail, total int64) {
@@ -328,10 +477,53 @@ func TestMail(t *testing.T) {
 	check("и забрал", 1042500, 0, 1042500)
 
 	start()
-	a.seeMoney(1500000) // пришло больше, чем лежало на почте: могли забрать и её
-	check("пришло больше", 1500000, 142500, 1500000)
+	a.seeMoney(1500000) // пришло больше, чем лежало на почте: значит, забрал и её
+	check("пришло больше", 1500000, 0, 1500000)
+	if w.Took != 142500 || w.TookAt == 0 {
+		t.Error("сколько забрал", w.Took)
+	}
 	a.takeMail()
 	check("второй раз не прибавляем", 1500000, 0, 1500000)
+
+	start()
+	a.seeMoney(1047499) // одно письмо, а комиссию игра округлила иначе
+	check("забрал одно письмо", 1047499, 95000, 1142499)
+	a.seeMoney(1060000)
+	check("пришло откуда-то ещё", 1060000, 95000, 1155000)
+	a.seeMoney(1155000)
+	check("забрал второе", 1155000, 0, 1155000)
+
+	// Деньги забрал раньше, чем Барыч заметил продажу.
+	late := func(ago time.Duration) {
+		w.Known, w.Balance, w.Purchases, w.TookAt, a.gains = true, 1000000, nil, 0, nil
+		a.seeMoney(1142500)
+		for i, price := range []int64{100000, 50000} {
+			w.Purchases = append(w.Purchases, Purchase{N: int64(i + 1), ID: "x", Q: -1, Amount: 1, Buy: 40000, List: price, ListAt: 1})
+			a.soldOut(&w.Purchases[i], saleAt{time.Now().Add(-ago).UnixMilli(), price})
+		}
+	}
+	late(time.Minute)
+	check("забрал, пока Барыч не знал о продаже", 1142500, 0, 1142500)
+	if al := a.alerts[len(a.alerts)-1]; strings.Contains(al.Text, "На почте сейчас") || w.Took != 142500 {
+		t.Error(al.Text, w.Took)
+	}
+	late(-time.Minute)
+	check("деньги пришли ещё до продажи", 1142500, 142500, 1285000)
+}
+
+// Когда писем много, подобрать сумму можно случайно. Перебор должен быть коротким.
+func TestSomeMail(t *testing.T) {
+	var in []*Purchase
+	for i := int64(0); i < 40; i++ {
+		in = append(in, &Purchase{N: i, Mail: 10007 + i*i*1009})
+	}
+	if out := someMail(in, in[7].Mail+in[21].Mail); len(out) != 2 || out[0].Mail+out[1].Mail != in[7].Mail+in[21].Mail {
+		t.Error("два письма", len(out))
+	}
+	start := time.Now()
+	if out := someMail(in, 5); out != nil || time.Since(start) > time.Second {
+		t.Error("нашёл лишнее", len(out))
+	}
 }
 
 // Аукцион может не ответить, а лот ещё не успеть появиться в списке. Тогда верим экрану.
@@ -410,18 +602,18 @@ func TestPages(t *testing.T) {
 // Вещи нет в базе: лот всё равно виден, а когда она в базе появится, он к ней привяжется.
 func TestUnknownLot(t *testing.T) {
 	a, _ := lotsApp(t)
-	page := pdaPage{Rows: 1, Lots: []pdaLot{{IDs: []string{"?Кейс Ёлочки"}, Amount: 1, Price: 90000, Left: 5 * time.Hour, Pic: "AAAA"}}}
+	page := pdaPage{Rows: 1, Lots: []pdaLot{{IDs: []string{"?Кейс Снеговика"}, Amount: 1, Price: 90000, Left: 5 * time.Hour, Pic: "AAAA"}}}
 	at := time.Now()
 	for i := 0; i < 2; i++ {
 		if all, fresh, err := a.seeLots(context.Background(), page, at); all != 1 || fresh != 1-i || err != nil {
 			t.Fatal(all, fresh, err)
 		}
 	}
-	if len(a.unseen(page.Lots, at)) != 0 || a.st["?Кейс Ёлочки"] != nil {
+	if len(a.unseen(page.Lots, at)) != 0 || a.st["?Кейс Снеговика"] != nil {
 		t.Error("новая вещь")
 	}
 	v := a.view()
-	if h := v.Wallet.Hold; len(h) != 1 || h[0].Pic != "AAAA" || h[0].Checked || nameOf(h[0].ID) != "Кейс Ёлочки" {
+	if h := v.Wallet.Hold; len(h) != 1 || h[0].Pic != "AAAA" || h[0].Checked || nameOf(h[0].ID) != "Кейс Снеговика" {
 		t.Errorf("%+v", h)
 	}
 	a.wallet().Purchases[0].ID = "?Жар-птица"
