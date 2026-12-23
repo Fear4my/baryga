@@ -147,7 +147,7 @@ async function refresh() {
         const a = news[news.length - 1]; lastAlert = a.seq;
         toast(`${nameOf(a.id)}: ${a.head.toLowerCase()}. ${a.text}`, a.key ? () => { mode = 'flip'; sel = a.key; chosen = true; F.q = F.cat = ''; go('deals'); const r = main.querySelector('.row[aria-pressed=true]'); if (r) r.scrollIntoView({ block: 'center' }); } : null, false, true, 'Показать');
       }
-      if (document.hidden) soldNews(); else paint();
+      if (!document.hidden) paint();
     }
   } catch (e) {
     if (!lost && S) { lost = 'gone'; banner(); }
@@ -191,9 +191,9 @@ function paint() {
   const lab = document.querySelector('.cash label');
   lab.textContent = seen ? 'Вижу в кармане' : 'В кармане';
   lab.title = seen ? 'Прочитано с экрана ' + when(S.wallet.seen) : '';
-  const n = S.wallet.hold.length, gone = soldNews();
-  $('#stockN').hidden = !n && !gone; $('#stockN').textContent = gone ? `продано ${gone}` : n;
-  $('#stockN').className = gone || S.wallet.hold.some(p => p.told) ? 'hot' : '';
+  const n = S.wallet.hold.length;
+  $('#stockN').hidden = !n; $('#stockN').textContent = n;
+  $('#stockN').className = S.wallet.hold.some(p => p.told) ? 'hot' : '';
   const c = $('#cashIn');
   if (document.activeElement !== c) { c.value = S.wallet.known ? rub(S.wallet.balance) : ''; $('#cashOk').hidden = true; }
   $('#soundB').textContent = S.config.sound ? 'Выключить звук' : 'Включить звук';
@@ -591,36 +591,6 @@ const leftOf = p => {
   return !p.ends ? '' : m <= 0 ? 'время вышло' : m < 60 ? `ещё ${Math.ceil(m)} мин` : m < 2880 ? `ещё ${Math.floor(m / 60)} ч` : `ещё ${Math.floor(m / 1440)} дн.`;
 };
 const costHTML = p => p.noCost ? `<input class="in" data-cost="${p.n}" aria-label="За сколько купил" placeholder="сколько?">` : p.buy ? rub(p.buy) : '<span class="dim">сам добыл</span>';
-// Когда Барыч последний раз видел лот на аукционе.
-function seenOf(p) {
-  if (isNew(p.id) || p.gone) return '';
-  if (!p.exact) return 'на аукционе ещё не вижу';
-  const m = (S.now - p.live) / 6e4;
-  return m < 2 ? 'видел только что' : m < 60 ? `видел ${Math.round(m)} мин назад` : 'видел ' + when(p.live);
-}
-// Прямой ответ: продался лот или нет. Показываем два дня: столько лот и стоит.
-const RECENT = 1728e5;
-function lotsHTML(w, lots) {
-  const sold = w.sold.filter(p => (p.list || p.was) && S.now - p.soldAt < RECENT), back = w.hold.filter(p => p.was && S.now - p.backAt < RECENT);
-  if (!lots.length && !sold.length && !back.length) return '';
-  const came = p => p.net + p.extra, gone = lots.filter(p => p.gone).length, stay = lots.length - gone, lost = back.filter(p => p.lost).length, home = back.length - lost;
-  const say = [sold.length ? `<strong>Продано ${num(sold.length)}, пришло ${rub(sold.reduce((s, p) => s + came(p), 0))}.</strong>` : '<strong>За два дня пока ничего не купили.</strong>',
-    stay ? `Ещё ${plural(stay, 'стоит', 'стоят', 'стоят')} ${num(stay)}.` : '', gone ? `Проверяю, купили ли: ${num(gone)}.` : '', home ? `Вернулось без покупки: ${num(home)}.` : '', lost ? `Точно не знаю: ${num(lost)}.` : ''].filter(Boolean).join(' ');
-  const row = (p, mark, sub, money, gain, button) => `<tr data-n="${p.n}"><td><div class="who">${slot(p.id, p.q)}<div><span class="name">${esc(nameOf(p.id))}</span><div class="sub">${subOf(p)}</div></div></div></td><td class="fate">${mark}<div class="sub">${sub}</div></td><td>${rub(p.list || p.was)}</td><td>${money}</td>${gain}<td class="acts">${button}</td></tr>`;
-  const rows = sold.map(p => row(p, '<b class="yes">Продан</b>', when(p.soldAt), rub(came(p)), `<td class="${p.noCost ? '' : p.net >= p.buy ? 'up' : 'down'}">${p.noCost ? '' : plus(p.net - p.buy)}</td>`, p.auto ? '<button class="link" data-act="unsell">Не продал</button>' : ''))
-    .concat(back.map(p => row(p, p.lost ? '<b>Не знаю</b>' : '<b class="no">Вернулся</b>', p.lost ? 'Пропал, а продажи не вижу. Снял сам?' : 'не купили, ' + when(p.backAt), '', '<td></td>', p.lost ? '<button class="btn sec" data-act="soldlot">Продал</button>' : '')));
-  return `<section><h2>Твои лоты</h2><p class="under">${say}</p>${rows.length ? `<div class="wide-t"><table><thead><tr><th>Предмет</th><th>Что с ним</th><th>Стоял за</th><th>Пришло</th><th>Чистыми</th><th></th></tr></thead><tbody>${rows.join('')}</tbody></table></div>` : ''}</section>`;
-}
-// Что продалось, пока ты не смотрел: видно у вкладки «Покупки» и в заголовке браузера.
-function soldNews() {
-  let seen = null;
-  try { seen = JSON.parse(localStorage.soldSeen || 'null'); } catch (e) { /* начнём сначала */ }
-  const all = S.wallet.sold.filter(p => p.auto).map(p => p.n), here = view === 'stock' && !itemView && !document.hidden;
-  if (!Array.isArray(seen) || here) { seen = all; localStorage.soldSeen = JSON.stringify(all); }
-  const n = all.filter(x => !seen.includes(x)).length;
-  document.title = n ? `Продано: ${n} · Барыч` : 'Барыч';
-  return n;
-}
 // Что происходит с лотом, одной строкой.
 function lotState(p) {
   if (isNew(p.id)) return '<div class="sub">Этой вещи ещё нет в официальной базе, поэтому за ценой не слежу. Продашь, отметь сам.</div>';
@@ -635,7 +605,7 @@ function stockHTML() {
   const lots = w.hold.filter(p => p.list), rest = w.hold.filter(p => !p.list);
   const onsale = lots.map(p => {
     const total = p.nowUnit * p.amount, gain = p.nowNet - p.buy;
-    return `<tr data-n="${p.n}"><td>${who(p, [subOf(p), leftOf(p), seenOf(p)], lotState(p))}</td>
+    return `<tr data-n="${p.n}"><td>${who(p, [subOf(p), leftOf(p)], lotState(p))}</td>
       <td>${costHTML(p)}</td><td><b>${rub(p.list)}</b>${p.amount > 1 ? `<div class="sub dim">по ${rub(p.list / p.amount)}</div>` : ''}</td>
       <td>${p.checked && total ? rub(total) : `<span class="dim">${isNew(p.id) ? 'не знаю' : p.checked ? 'мало продаж' : 'узнаю…'}</span>`}</td>
       <td class="${p.noCost ? '' : gain >= 0 ? 'up' : 'down'}">${p.noCost ? `придёт ${rub(p.nowNet)}` : plus(gain)}</td>
@@ -654,8 +624,7 @@ function stockHTML() {
   return `<h1>Покупки</h1><p class="lead">Нажимай «Купил» в сделках, а тут отмечай, за сколько продал. Баланс сойдётся сам, комиссию вычту.</p>
     <div class="ledger">${w.known ? `<div>Всего у тебя<b>${rub(w.balance + w.invested)}</b></div>` : ''}<div>Лежит в товаре<b>${rub(w.invested)}</b></div>${lots.length ? `<div>Стоит на аукционе<b>${rub(lots.reduce((s, p) => s + p.list, 0))}</b></div>` : ''}<div>Заработано на перепродаже<b>${rub(w.earned)}</b></div></div>
     ${S.blurry && S.badLots ? blurryHTML() : ''}
-    ${lotsHTML(w, lots)}
-    ${onsale ? `<section><h2>Стоит на аукционе</h2><p class="dim under">Проверяю раз в минуту. Купят, перебьют цену или лот вернётся, скажу сам.${lots.some(p => p.noCost) ? ' Впиши, за сколько купил, и я посчитаю прибыль. Если добыл сам, впиши 0.' : ''}${eye ? ' Выставил ещё? ' + how : ''}</p><div class="wide-t"><table><thead><tr><th>Предмет</th><th>Купил за</th><th>Стоит за</th><th>Сейчас берут за</th><th>Чистыми</th><th></th></tr></thead><tbody>${onsale}</tbody></table></div></section>` : eye ? `<section><h2>Уже есть лоты на аукционе?</h2><p class="under">${how} Дальше сам увижу, когда их купят.</p></section>` : ''}
+    ${onsale ? `<section><h2>Стоит на аукционе</h2><p class="dim under">Проверяю раз в минуту. Купят, перебьют цену или лот вернётся, увидишь здесь.${lots.some(p => p.noCost) ? ' Впиши, за сколько купил, и я посчитаю прибыль. Если добыл сам, впиши 0.' : ''}${eye ? ' Выставил ещё? ' + how : ''}</p><div class="wide-t"><table><thead><tr><th>Предмет</th><th>Купил за</th><th>Стоит за</th><th>Сейчас берут за</th><th>Чистыми</th><th></th></tr></thead><tbody>${onsale}</tbody></table></div></section>` : eye ? `<section><h2>Уже есть лоты на аукционе?</h2><p class="under">${how} Дальше сам увижу, когда их купят.</p></section>` : ''}
     <section><h2>Надо продать</h2>${hold ? '<p class="dim under">Эти вещи проверяю раз в минуту. Когда цена подскочит на 10%, скажу сам. Хочешь ждать другую цену, впиши её за весь лот.</p>' : ''}${hold ? `<div class="wide-t"><table><thead><tr><th>Предмет</th><th>Купил за</th><th>Выставляй за</th><th>Чистыми</th><th>Сообщить,<br>когда дойдёт до</th><th>За сколько продал</th><th></th></tr></thead><tbody>${hold}</tbody></table></div>` : '<p class="dim">Сейчас ничего не лежит.</p>'}</section>
     <section><h2>Купил сам, без подсказки?</h2><p class="dim under">Добавь вещь сюда, и я скажу, когда она подорожает.</p>${ownHTML()}</section>
     ${w.capital.length > 1 ? '<section><h2>Как растут деньги</h2><p class="dim">Баланс вместе с тем, что вложено в товар</p><div class="chart" id="cap"></div></section>' : ''}
@@ -901,7 +870,7 @@ document.addEventListener('click', e => {
     ownitem: () => { own = { id: itemView.id, q: itemView.q, p: itemView.p > 0 ? itemView.p : '' }; go('stock'); const i = main.querySelector('[data-own=price]'); i.focus(); i.scrollIntoView({ block: 'center' }); },
     ownback: () => { own = null; paintPage(); $('#pick').focus(); },
     buy: () => act(async () => { t.disabled = true; try { const n = await post('buy', { key: d.key }); sel = null; await refresh(); toast(S.wallet.known ? 'Записал в покупки. В кармане ' + rub(S.wallet.balance) : 'Записал в покупки', () => act(async () => { await post('unbuy', { n: +n }); refresh(); })); } finally { t.disabled = false; } }),
-    soldlot: () => act(async () => { const p = S.wallet.hold.find(h => h.n === +tr.dataset.n), gain = +await post('sell', { n: p.n, price: p.list || p.was }); t.blur(); await refresh(); paintPage(); toast(p.noCost ? 'Записал, продано за ' + rub(p.list || p.was) : gain >= 0 ? 'Красава, чистыми ' + plus(gain) : 'Записал, в этот раз ' + plus(gain)); }),
+    soldlot: () => act(async () => { const p = S.wallet.hold.find(h => h.n === +tr.dataset.n), gain = +await post('sell', { n: p.n, price: p.list }); t.blur(); await refresh(); paintPage(); toast(p.noCost ? 'Записал, продано за ' + rub(p.list) : gain >= 0 ? 'Красава, чистыми ' + plus(gain) : 'Записал, в этот раз ' + plus(gain)); }),
     unlist: () => act(async () => { await post('unlist', { n: +tr.dataset.n }); toast('Лот снят, вещь снова у тебя'); t.blur(); await refresh(); paintPage(); }),
     unsell: () => act(async () => { await post('unsell', { n: +tr.dataset.n }); toast('Вернул вещь в покупки'); t.blur(); await refresh(); paintPage(); }),
     unbuy: () => act(async () => { await post('unbuy', { n: +tr.dataset.n }); toast('Покупка убрана, деньги снова в кармане'); t.blur(); await refresh(); paintPage(); }),

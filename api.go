@@ -43,7 +43,6 @@ type limiter struct {
 	gap    time.Duration // пауза между запросами обхода
 	marks  []time.Time
 	pause  time.Time
-	line   chan struct{} // очередь обхода: отмеряет время только первый в ней
 
 	// Что про лимит сказал сам сервер. Он считает в очках.
 	points, left int
@@ -91,35 +90,11 @@ type urgentKey struct{}
 
 func urgent(ctx context.Context) context.Context { return context.WithValue(ctx, urgentKey{}, true) }
 
-type dearKey struct{}
-
-// dear это запросы о купленном и выставленном. Работников много, и в общей
-// очереди такой запрос мог бы ждать минуту, а тут важно, продался ли лот.
-func dear(ctx context.Context) context.Context { return context.WithValue(ctx, dearKey{}, true) }
-
 // wait ждёт, пока можно сделать ещё один запрос.
 func (l *limiter) wait(ctx context.Context) error {
 	budget, gap := l.budget-l.spare, l.gap
-	switch {
-	case ctx.Value(urgentKey{}) != nil:
+	if ctx.Value(urgentKey{}) != nil {
 		budget, gap = l.budget, 0
-	case ctx.Value(dearKey{}) != nil:
-		budget, gap = l.budget-l.spare/2, 0
-	default:
-		// Работников много. Без очереди место доставалось бы кому попало, и
-		// невезучий ждал бы минутами.
-		l.mu.Lock()
-		if l.line == nil {
-			l.line = make(chan struct{}, 1)
-		}
-		line := l.line
-		l.mu.Unlock()
-		select {
-		case line <- struct{}{}:
-			defer func() { <-line }()
-		case <-ctx.Done():
-			return ctx.Err()
-		}
 	}
 	for {
 		l.mu.Lock()

@@ -64,11 +64,6 @@ type Purchase struct {
 	Auto   bool  `json:"auto"`   // продажу Барыч увидел сам
 	Cashed bool  `json:"cashed"` // деньги за неё прибавлены к балансу
 
-	// Лот ушёл с аукциона, а продажи не было. Помним это, пока его не выставят снова.
-	Was    int64 `json:"was"`    // за сколько стоял
-	BackAt int64 `json:"backAt"` // когда это заметили
-	Lost   bool  `json:"lost"`   // купили его или нет, сказать точно нельзя
-
 	Pic string `json:"pic,omitempty"` // картинка с экрана, если вещи ещё нет в базе
 }
 
