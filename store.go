@@ -39,6 +39,7 @@ type Purchase struct {
 	Q        int     `json:"q"`
 	P        int     `json:"p"`
 	Bonus    string  `json:"bonus"`
+	Name     string  `json:"name,omitempty"` // своё имя вещи, как у Deal
 	Amount   int     `json:"amount"`
 	Buy      int64   `json:"buy"`
 	Target   int64   `json:"target"` // за сколько советовали выставить, за весь лот
@@ -162,7 +163,8 @@ type Config struct {
 	Off         []string         `json:"off"`        // выключенные категории
 	GearRanks   []string         `json:"gearRanks"`  // какой редкости показывать снаряжение
 	ArtRanks    []string         `json:"artRanks"`   // какой редкости показывать артефакты
-	ArtPercent  float64          `json:"artPercent"` // с какой прибыли показывать лоты на вкладке «Артефакты»
+	GrayOff     bool             `json:"grayOff"`    // обычные артефакты уже убрали, дальше решает человек
+	ArtPercent  float64          `json:"artPercent"` // с какой прибыли показывать лоты в «Ликвиде»
 	Banned      []string         `json:"banned"`     // предметы, которые больше не показывать
 	Paint       string           `json:"paint"`
 	Sound       bool             `json:"sound"`
@@ -180,6 +182,7 @@ type Config struct {
 	FarmHide    map[string]int64 `json:"farmHide"` // закрыто крестиком до этого времени
 	Paused      bool             `json:"paused"`
 	Background  bool             `json:"background"` // работать без открытой вкладки
+	AppWindow   bool             `json:"appWindow"`  // открывать отдельным окном, а не вкладкой браузера
 	Copy        bool             `json:"copy"`       // копировать имя при выборе лота
 	Token       string           `json:"token"`      // пропуск для вкладки
 	Overlay     bool             `json:"overlay"`    // окошко поверх игры и значок у часов
@@ -189,7 +192,8 @@ type Config struct {
 	OverlayZoom int              `json:"overlayZoom"` // размер окошка в процентах
 	// OverlayMoved: человек сам передвинул окошко, ставим туда же
 	OverlayMoved bool `json:"overlayMoved"`
-	TrayTold     bool `json:"trayTold"` // про значок у часов уже рассказали
+	OverlayTop   bool `json:"overlayTop"` // окошко уже переставили наверх, дальше решает человек
+	TrayTold     bool `json:"trayTold"`   // про значок у часов уже рассказали
 	// ReadMoney: смотреть баланс на экране, когда открыт инвентарь
 	ReadMoney bool               `json:"readMoney"`
 	MoneyAt   [6]int             `json:"moneyAt"`   // где на мониторе строка с деньгами и какого он размера
@@ -205,13 +209,14 @@ func defaultConfig() *Config {
 	return &Config{Region: "RU", MinPercent: 10, ArtPercent: 10, MinProfit: 5000, Auto: true, Fee: 5, Reserve: 10,
 		Days: 3, MinSales: 5, Paint: "green", Sound: true, FatOn: true, FatPercent: 30, FatSound: fatSounds[0],
 		SharpOn: true, SharpTo: 15, FarmOn: true, StashOn: true, Farm: farmDefault(), FarmPercent: 10, DiscordOn: true, Copy: true, Overlay: true, OverlayKey: "Alt+B", OverlayZoom: 100, ReadMoney: true,
-		GearRanks: []string{"veteran", "master", "legend"}, ArtRanks: slices.Clone(rankOrder), Wallets: map[string]*Wallet{}}
+		GearRanks: []string{"veteran", "master", "legend"}, ArtRanks: slices.Clone(rankOrder[1:]), GrayOff: true, OverlayTop: true, Wallets: map[string]*Wallet{}}
 }
 
 func loadConfig(path string) *Config {
 	c := defaultConfig()
 	b, err := os.ReadFile(path)
 	if err == nil {
+		c.GrayOff, c.OverlayTop = false, false // в старых настройках этих записей нет
 		if json.Unmarshal(b, c) != nil {
 			// Файл испорчен: сохраняем его рядом и начинаем с чистого листа.
 			os.Rename(path, path+".broken")
@@ -230,6 +235,16 @@ func loadConfig(path string) *Config {
 		}
 	}
 	c.clamp()
+	if !c.OverlayTop {
+		// До 1.22 окошко было выше и стояло ниже, и на старом месте оно мешает. Один
+		// раз ставим его наверх, а перетащить можно куда угодно.
+		c.OverlayMoved, c.OverlayTop = false, true
+	}
+	if !c.GrayOff {
+		// До 1.22 показывали и обычные артефакты, а их никто не носит. Убираем один
+		// раз: кто вернёт их в настройках, у того они и останутся.
+		c.ArtRanks, c.GrayOff = slices.DeleteFunc(c.ArtRanks, func(r string) bool { return r == rankOrder[0] }), true
+	}
 	return c
 }
 

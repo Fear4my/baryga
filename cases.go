@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"math"
 	"slices"
 	"sort"
@@ -23,6 +24,7 @@ type caseRun struct {
 // caseRuns это составы кейсов из патчноутов EXBO, от новых к старым. В патчноутах
 // называют главное, а не всё подряд. Вышел новый кейс, допиши его первой строкой.
 var caseRuns = []caseRun{
+	{"2026-12-23", "Передовой", []string{"ZIVCAS Sisyphus-6"}}, // остальной состав на картинке
 	{"2026-12-02", "Особый", []string{"Комбинезон «Ганимед»", "Бронекостюм «КЗ-4»", "Детектор узкого диапазона «Эльбрус»", "Контейнер «Фарадей»", "АК-308", "ВСК-94"}},
 	{"2026-09-02", "Особый", []string{"K15", "Бронекостюм «КЗ-4»", "Детектор узкого диапазона «Эльбрус»", "Контейнер «КРАБ-6»", "HK417", "FN SCAR-H"}},
 	{"2026-07-15", "Передовой", []string{"ZIVCAS Sisyphus-6", "FN Five-seveN"}},
@@ -100,8 +102,9 @@ type caseView struct {
 }
 
 // caseOf считает низ и верх. Продаж у редких вещей мало, поэтому складываем их
-// по три дня.
-func caseOf(id string, lots []Lot, sales []Sale, now time.Time) casePrice {
+// по три дня. А у ходовых последние продажи это всего пара часов, и месяцы берём из
+// накопленных цен, это past.
+func caseOf(id string, lots []Lot, sales []Sale, past []dayCell, now time.Time) casePrice {
 	c := casePrice{Points: []Point{}, Verdict: "few"}
 	plain := func(v Variant, _ int32) bool { return v.P == 0 } // заточенные стоят своих денег
 	var use []Sale
@@ -116,10 +119,20 @@ func caseOf(id string, lots []Lot, sales []Sale, now time.Time) casePrice {
 		i := max(int(s.Time.Age(now).Hours()/24/step), 0)
 		parts[min(i, len(parts)-1)] = append(parts[min(i, len(parts)-1)], s)
 	}
+	saved := make([][]dayCell, len(parts))
+	for _, c := range past {
+		if i := max(int(inDays(now.UnixMilli()-dayStart(c.Day)-dayMs/2)/step), 0); i < len(saved) {
+			saved[i] = append(saved[i], c)
+		}
+	}
 	var vs []float64
 	for i := len(parts) - 1; i >= 0; i-- {
-		if p := dropJunk(parts[i]); len(p) >= 3 {
-			v := quantile(units(p), .5)
+		p := dropJunk(parts[i])
+		v, n := midOf(saved[i])
+		if len(p) > n {
+			v, n = quantile(units(p), .5), len(p)
+		}
+		if n >= 3 {
 			vs = append(vs, v)
 			c.Points = append(c.Points, Point{now.Add(-time.Duration(i*step*24+step*12) * time.Hour).UnixMilli(), int64(v)})
 			c.Days = max(c.Days, (i+1)*step)
@@ -152,6 +165,22 @@ func caseOf(id string, lots []Lot, sales []Sale, now time.Time) casePrice {
 		c.Verdict = ""
 	}
 	return c
+}
+
+// midOf это обычная цена за несколько дней и по скольким продажам она посчитана.
+func midOf(l []dayCell) (float64, int) {
+	l = slices.Clone(l)
+	slices.SortFunc(l, func(x, y dayCell) int { return cmp.Compare(x.Mid, y.Mid) })
+	n, half := 0, 0
+	for _, c := range l {
+		n += int(c.N)
+	}
+	for _, c := range l {
+		if half += int(c.N); half*2 >= n {
+			return float64(c.Mid), n
+		}
+	}
+	return 0, 0
 }
 
 func (a *App) caseViews(now time.Time) []caseView {

@@ -123,7 +123,7 @@ func (w *worthItem) price(unit int64, lots []Lot, sales []Sale, covered, fee flo
 	for _, s := range sales {
 		if pick(s.V, 0) {
 			near = append(near, s)
-			if bucket(s.Amount) == bucket(int32(max(w.Amount, 1))) {
+			if samePack(s.Amount, int32(max(w.Amount, 1))) {
 				same = append(same, s)
 			}
 		}

@@ -509,7 +509,7 @@ func (w *Wallet) stock(l myLot) *Purchase {
 		}
 	}
 	w.Next++
-	out := Purchase{N: w.Next, ID: l.id, Q: int(l.v.Q), P: int(l.v.P), Bonus: l.v.Bonus.String(), Amount: l.amount, Bought: time.Now().UnixMilli(), NoCost: true}
+	out := Purchase{N: w.Next, ID: l.id, Name: l.v.Bonus.moduleName(), Q: int(l.v.Q), P: int(l.v.P), Bonus: l.v.Bonus.String(), Amount: l.amount, Bought: time.Now().UnixMilli(), NoCost: true}
 	have := 0
 	for i := range w.Purchases {
 		if p := &w.Purchases[i]; free(p) && same(p) {
@@ -657,7 +657,7 @@ func (a *App) fate(p *Purchase, sales []Sale) (saleAt, fate) {
 // попадут, когда их оттуда заберут.
 func (a *App) soldOut(p *Purchase, x saleAt) {
 	w := a.wallet()
-	logf("мой лот %s за %d: продан за %d", nameOf(p.ID), p.List, x.price)
+	logf("мой лот %s за %d: продан за %d", titleOf(p.ID, p.Name), p.List, x.price)
 	p.Sold, p.SoldAt, p.Fee, p.Auto = x.price, x.at, a.cfg.Fee, true
 	p.Net = netOf(p.Sold, a.cfg.Fee)
 	p.Mail, p.Cashed = p.Net, false
@@ -679,7 +679,7 @@ func (a *App) soldOut(p *Purchase, x saleAt) {
 		text += ". С почты уже забрал"
 	}
 	w.mark()
-	a.tell(alert{N: p.N, ID: p.ID, Q: p.Q, P: p.P, Amount: p.Amount, Head: "Продано", Text: text, Short: brief})
+	a.tell(alert{N: p.N, Name: p.Name, ID: p.ID, Q: p.Q, P: p.P, Amount: p.Amount, Head: "Продано", Text: text, Short: brief})
 }
 
 // takeMail: человек сам сказал, что забрал почту в игре, деньги теперь в кармане.
@@ -849,7 +849,7 @@ func (a *App) settle(s *itemState, seen map[int64]Lot, lots, rest []Lot, total i
 				u *= int64(p.Amount)
 				text, brief = text+". Сейчас выставляй за "+money(u), brief+", сейчас "+short(u)
 			}
-			a.tell(alert{N: p.N, ID: p.ID, Q: p.Q, P: p.P, Amount: p.Amount, Head: "Лот вернулся", Text: text, Short: brief})
+			a.tell(alert{N: p.N, Name: p.Name, ID: p.ID, Q: p.Q, P: p.P, Amount: p.Amount, Head: "Лот вернулся", Text: text, Short: brief})
 		}
 	}
 	if changed {
@@ -865,7 +865,7 @@ func (a *App) cheaper(p *Purchase, s *itemState) (n int, best int64) {
 	}
 	v, mine := Variant{Q: int16(p.Q), P: int16(p.P), Bonus: bonusOf(p.Bonus)}, float64(p.List)/float64(p.Amount)
 	for _, l := range s.lots {
-		if l.Buyout > 0 && l.V == v && bucket(l.Amount) == bucket(int32(p.Amount)) && l.Unit() < mine {
+		if l.Buyout > 0 && l.V.like(v) && samePack(l.Amount, int32(p.Amount)) && l.Unit() < mine {
 			if n++; best == 0 || int64(l.Unit()) < best {
 				best = int64(l.Unit())
 			}

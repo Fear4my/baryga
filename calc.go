@@ -23,18 +23,29 @@ func quantile(sorted []float64, q float64) float64 {
 	return sorted[lo] + (sorted[hi]-sorted[lo])*(pos-float64(lo))
 }
 
-// bucket делит лоты по размеру: пачка в 100 штук и одна штука
-// продаются по разной цене, сравнивать их напрямую нельзя.
-func bucket(amount int32) int {
-	switch {
-	case amount <= 1:
-		return 0
-	case amount < 10:
-		return 1
-	case amount < 50:
-		return 2
+// samePack говорит, что пачки похожего размера, и цену за штуку в них можно сравнивать.
+// Десять штук берут дороже, чем пятьдесят: 40 психореагентов Барыч однажды посоветовал
+// продать по цене десятка, а рядом 50 штук стоили дешевле всей этой пачки.
+func samePack(a, b int32) bool {
+	lo, hi := max(min(a, b), 1), max(a, b, 1)
+	if lo == 1 {
+		return hi == 1
 	}
-	return 3
+	return float64(hi) <= float64(lo)*packStep
+}
+
+const packStep = 1.6
+
+// ceiling это цена за штуку, выше которой просить бесполезно: за те же деньги
+// рядом лежит пачка побольше.
+func ceiling(lot Lot, self int, lots []Lot) float64 {
+	top := math.Inf(1)
+	for i, l := range lots {
+		if i != self && l.Buyout > 0 && l.Amount > lot.Amount && l.V.like(lot.V) {
+			top = math.Min(top, float64(l.Buyout)*.95/float64(max(lot.Amount, 1)))
+		}
+	}
+	return top
 }
 
 func units(sales []Sale) []float64 {
@@ -173,13 +184,16 @@ type quoteOpts struct {
 // quoteLot оценивает лот по продажам и по конкурентам.
 func quoteLot(lot Lot, self int, lots []Lot, sales []Sale, o quoteOpts) (Quote, bool) {
 	cut := o.Now.Add(-time.Duration(o.Days * 24 * float64(time.Hour)))
+	module := lot.V.Bonus.concept() != 0
 	var exact, loose []Sale
 	for _, s := range sales {
-		if s.Time.Before(cut) || s.V.Q != lot.V.Q || s.V.P != lot.V.P {
+		if s.Time.Before(cut) || s.V.Q != lot.V.Q || s.V.P != lot.V.P || (s.V.Bonus.concept() != 0) != module {
 			continue
 		}
-		loose = append(loose, s)
-		if s.V == lot.V && bucket(s.Amount) == bucket(lot.Amount) {
+		if float64(s.Amount)*packStep >= float64(lot.Amount) { // в мелких пачках штука дороже, по ним судить нельзя
+			loose = append(loose, s)
+		}
+		if s.V.like(lot.V) && samePack(s.Amount, lot.Amount) {
 			exact = append(exact, s)
 		}
 	}
@@ -188,13 +202,13 @@ func quoteLot(lot Lot, self int, lots []Lot, sales []Sale, o quoteOpts) (Quote, 
 	q := Quote{}
 	use := exact
 	if len(exact) < o.MinSales {
-		if len(loose) < o.MinSales {
+		if len(loose) < o.MinSales || module { // соседние модули стоят совсем других денег
 			return q, false
 		}
 		use, q.Rough = loose, true
 	}
 	covered := math.Min(math.Max(o.Covered, 1.0/24), o.Days)
-	if quiet(use, covered, o.Now) {
+	if module || quiet(use, covered, o.Now) { // первые два слова тоже меняют цену модуля
 		q.Rough = true
 	}
 	us := units(use)
@@ -221,13 +235,13 @@ func quoteLot(lot Lot, self int, lots []Lot, sales []Sale, o quoteOpts) (Quote, 
 		base = math.Min(base, quantile(units(last), 0.5))
 	}
 	if len(last) < 10 { // если берут каждые десять минут, продажи сами всё скажут
-		q.Falls = falling(func(l Lot) bool { return l.V == lot.V && bucket(l.Amount) == bucket(lot.Amount) }, lots, base, o.Now)
+		q.Falls = falling(func(l Lot) bool { return l.V.like(lot.V) && samePack(l.Amount, lot.Amount) }, lots, base, o.Now)
 	}
 
 	// Дороже конкурентов не продать.
 	var others []float64
 	for i, l := range lots {
-		if i != self && l.Buyout > 0 && l.V == lot.V && bucket(l.Amount) == bucket(lot.Amount) {
+		if i != self && l.Buyout > 0 && l.V.like(lot.V) && samePack(l.Amount, lot.Amount) {
 			others = append(others, l.Unit())
 		}
 	}
@@ -237,6 +251,9 @@ func quoteLot(lot Lot, self int, lots []Lot, sales []Sale, o quoteOpts) (Quote, 
 		if top := quantile(others, 0.25); top < base {
 			q.Sell, q.Capped = top, true
 		}
+	}
+	if top := ceiling(lot, self, lots); top < q.Sell {
+		q.Sell, q.Capped = top, true
 	}
 	for _, u := range others {
 		if u < q.Sell {
@@ -250,6 +267,7 @@ func quoteLot(lot Lot, self int, lots []Lot, sales []Sale, o quoteOpts) (Quote, 
 // Deal это лот, который можно купить дешевле, чем он продаётся.
 type Deal struct {
 	Key       string  `json:"key"`
+	Name      string  `json:"name,omitempty"` // своё имя лота, если общее ничего не говорит
 	ID        string  `json:"id"`
 	Q         int     `json:"q"`
 	P         int     `json:"p"`
@@ -278,11 +296,6 @@ type Deal struct {
 	// лотам взята цена, если продаж не нашлось.
 	To   int   `json:"to"`
 	Cost int64 `json:"cost"`
-
-	// Для вкладки «Артефакты»: насколько такой нужен людям (hot или ok) и
-	// сколько таких уходит в день.
-	Need    string  `json:"need"`
-	NeedDay float64 `json:"needDay"`
 }
 
 // makeDeal считает прибыль: продажа минус комиссия минус покупка.
@@ -293,7 +306,7 @@ func makeDeal(id string, lot Lot, q Quote, feePct float64) Deal {
 	profit := total - fee - lot.Buyout
 	hours := 24 * float64(q.Ahead+1) / math.Max(q.PerDay, 0.01)
 	return Deal{
-		ID: id, Q: int(lot.V.Q), P: int(lot.V.P), Bonus: lot.V.bonusCount(), Amount: int(lot.Amount),
+		ID: id, Name: lot.V.Bonus.moduleName(), Q: int(lot.V.Q), P: int(lot.V.P), Bonus: lot.V.bonusCount(), Amount: int(lot.Amount),
 		Buy: lot.Buyout, SellUnit: unit, SellTotal: total, Fee: fee, Profit: profit,
 		Percent: float64(profit) / float64(lot.Buyout) * 100, Median: int64(q.Median),
 		PerDay: q.PerDay, Hours: hours, Ahead: q.Ahead, Sales: q.Sales,
@@ -323,6 +336,16 @@ func findDeals(id string, lots []Lot, sales []Sale, o quoteOpts, feePct float64)
 		out = append(out, d)
 	}
 	return out
+}
+
+// title это имя, под которым лот видно в игре.
+func (d Deal) title() string { return titleOf(d.ID, d.Name) }
+
+func titleOf(id, name string) string {
+	if name != "" {
+		return name
+	}
+	return nameOf(id)
 }
 
 func lotKey(id string, l Lot) string {

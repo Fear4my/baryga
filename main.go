@@ -4,6 +4,8 @@
 //
 //	calc.go     считает прибыль и подбирает набор лотов под баланс
 //	scan.go     обходит аукцион и решает, что проверять следующим
+//	prices.go   копит цены по дням за много месяцев
+//	patch.go    читает патчноуты и смотрит, что после них бывает с ценой
 //	api.go      запрашивает настоящий аукцион, demo.go выдумывает цены
 //	actions.go  кнопки: «Купил», «Продал», настройки
 //	server.go   отдаёт данные вкладке
@@ -55,7 +57,7 @@ func logf(f string, args ...any) {
 }
 
 // appVersion при выпуске подставляется из номера версии на GitHub.
-var appVersion = "1.21"
+var appVersion = "1.22"
 
 type instance struct {
 	Host  string `json:"host"`
@@ -85,14 +87,17 @@ func running(file string) (version string, i instance) {
 	return s.App, i
 }
 
-// askQuit просит открытую старую версию закрыться и уступить место.
-func askQuit(i instance) {
-	req, _ := http.NewRequest("POST", "http://"+i.Host+"/api/quit", strings.NewReader("{}"))
+// ask просит открытую программу: quit закрыться и уступить место, show показать страницу.
+func (i instance) ask(what string) bool {
+	req, _ := http.NewRequest("POST", "http://"+i.Host+"/api/"+what, strings.NewReader("{}"))
 	req.Header.Set("Content-Type", "application/json")
 	req.AddCookie(&http.Cookie{Name: "baryga", Value: i.Token})
-	if res, err := (&http.Client{Timeout: 2 * time.Second}).Do(req); err == nil {
-		res.Body.Close()
+	res, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+	if err != nil {
+		return false
 	}
+	res.Body.Close()
+	return res.StatusCode == 200
 }
 
 // listen занимает постоянный адрес, чтобы вкладку можно было закрепить.
@@ -130,7 +135,11 @@ func main() {
 	updated := flag.Bool("updated", false, "запуск сразу после обновления, вкладка уже открыта")
 	version := flag.Bool("version", false, "напечатать версию и выйти")
 	flag.StringVar(&githubAPI, "github", githubAPI, "адрес GitHub, для проверок")
+	news := flag.String("news", "", "адрес новостей вместо Steam, для проверок")
 	flag.Parse()
+	if *news != "" {
+		steamWeb, steamAPI = *news, *news
+	}
 	if githubAPI != "https://api.github.com" {
 		githubWeb = githubAPI
 	}
@@ -150,12 +159,12 @@ func main() {
 	instFile := filepath.Join(*dir, "instance.json")
 	wait := time.Duration(0)
 	if v, i := running(instFile); v == appVersion {
-		if !*noWindow {
+		if !*noWindow && !i.ask("show") {
 			openTab("http://" + i.Host + "/?k=" + i.Token)
 		}
 		return
 	} else if v != "" {
-		askQuit(i)
+		i.ask("quit")
 		wait = 5 * time.Second
 	}
 	if *updated {
@@ -185,6 +194,7 @@ func main() {
 	url := "http://" + host + "/?k=" + token
 	logf("запуск %s на %s", appVersion, host)
 	go app.watchUpdates()
+	go app.watchPatches()
 	go app.keepCache()
 	go func() {
 		sig := make(chan os.Signal, 1)
@@ -193,9 +203,20 @@ func main() {
 		app.stop("")
 	}()
 
-	over := startOverlay(app, func() { openTab(url) })
+	page := func() {
+		app.mu.Lock()
+		win := app.cfg.AppWindow || app.inWindow
+		app.mu.Unlock()
+		if win {
+			openWindow(url+windowMark, *dir)
+		} else {
+			openTab(url)
+		}
+	}
+	over := startOverlay(app, page)
 	app.mu.Lock()
-	app.over = over
+	app.over, app.page, app.inWindow = over, page, *window
+	inWindow := app.cfg.AppWindow
 	if *updated {
 		app.show(alert{Head: "Обновился до " + appVersion, Short: "Всё готово, продолжаю искать"})
 	}
@@ -206,16 +227,20 @@ func main() {
 	case *noWindow:
 		fmt.Println(url)
 	case *window:
-		closed = openWindow(url, *dir)
+		closed = openWindow(url+windowMark, *dir)
+	case inWindow:
+		if !*updated { // после обновления окно уже открыто
+			closed = openWindow(url+windowMark, *dir)
+		}
 	default:
-		// Раньше программа открывалась в Edge и держала для него папку. Больше не нужна.
+		// Папка нужна только отдельному окну.
 		os.RemoveAll(filepath.Join(*dir, "window"))
 		if !*updated && !openTab(url) {
 			fatalBox("Не открылся браузер. Открой его сам и зайди по адресу " + url)
 		}
 	}
 	next := app.waitClose(closed, *window, *noWindow)
-	app.saveCache()
+	app.saveAll()
 	if over != nil {
 		over.close()
 	}

@@ -114,7 +114,6 @@ select.in{padding-right:6px}
 .slot{width:52px;height:52px;background:var(--deep);border-radius:4px;border-bottom:3px solid var(--rk,#8fa49c);display:grid;place-items:center;flex:none}
 .slot img{width:46px;height:46px;object-fit:contain;display:block}
 .rk-newbie{--rk:#76c663}.rk-stalker{--rk:#5fa9ef}.rk-veteran{--rk:#cf78e6}.rk-master{--rk:#ef6262}.rk-legend{--rk:#f6c945}
-.need{font-size:14.5px;margin-right:7px}
 .fat{background:var(--cash);color:var(--cashink);font-weight:700;font-size:13px;line-height:1;padding:2px 6px 3px;border-radius:3px;margin-right:7px}
 .blur img{display:block;margin-top:9px;max-width:100%;border:1px solid var(--line)}
 .rkw{display:flex;gap:6px 12px;align-items:center;flex-wrap:wrap;color:var(--dim)}
@@ -152,8 +151,11 @@ select.in{padding-right:6px}
 .pct{text-align:right;color:var(--inkdim);margin-top:1px}
 .find{background:var(--wall);color:var(--text);margin:0 -10px 14px;padding:11px 12px 12px;border-radius:4px}
 .find p{font-size:15px;line-height:1.3}
+.find div+p{margin-top:11px}
 .find div{display:flex;gap:7px;margin-top:8px;flex-wrap:wrap}
 .chip{background:var(--rk,#c3cdc6);color:#14201f;font-weight:700;font-size:18px;line-height:1;padding:7px 11px;border-radius:3px}
+button.chip{border:0;font-family:inherit;cursor:pointer;font-size:16px}
+button.chip:hover{filter:brightness(1.12)}
 .why{margin:14px 0 0;padding:0;list-style:none;font-size:15px;line-height:1.38}
 .why li+li{margin-top:7px}
 .why .warn{font-weight:600;color:var(--badink)}
@@ -198,8 +200,6 @@ td select.in{width:auto;text-align:left}
 .acts{white-space:nowrap}
 .acts .btn{padding:7px 14px;margin-right:14px}
 .farm-t{max-width:900px}
-.arts{max-width:980px}
-.arts td:nth-child(2){text-align:left;white-space:nowrap}
 .load{height:4px;width:96px;margin:4px 0 0 auto;border-radius:2px;background:var(--deep)}
 .load i{display:block;height:4px;border-radius:2px;background:var(--cash)}
 .how{margin:0 0 20px;padding-left:22px;max-width:74ch}.how li{margin-bottom:6px}
@@ -243,7 +243,14 @@ h2 .more{font:600 16px/1 Sofia,sans-serif;letter-spacing:0;margin-left:10px}
 .chart{position:relative;margin-bottom:8px}
 .chart svg{display:block;width:100%;height:auto;touch-action:pan-y}
 .chart text{fill:var(--dim);font-size:14px;font-family:Sofia,sans-serif;font-variant-numeric:tabular-nums}
-.chart text.ref{fill:var(--text)}
+.chart text.ref,.chart text.band{fill:var(--text)}
+.months table{width:auto;min-width:min(100%,680px)}
+.months td .up,.months td .down{margin-left:8px;white-space:nowrap}.months td:nth-child(3) span{margin:0}
+.twin{margin:auto;padding:24px;text-align:center}.twin p{margin:8px 0 20px}
+.note{border-top:1px solid var(--line);padding:14px 0}
+.note summary{cursor:pointer;font-size:19px}.note summary .dim{font-size:16px;margin-left:8px}
+.note h3{margin:22px 0 4px;font:700 20px/1.2 var(--tight)}
+.patch{max-width:920px}.patch td:not(:first-child),.patch th{white-space:nowrap}.patch .sub{white-space:normal;max-width:60ch}
 .tip{position:absolute;pointer-events:none;background:var(--paper);color:var(--ink);padding:7px 11px;border-radius:4px;font-size:14.5px;line-height:1.3;white-space:nowrap;transform:translate(-50%,-100%);display:none}
 .tip b{display:block;font-size:17px}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:8px 40px}

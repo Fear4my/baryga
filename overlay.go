@@ -47,7 +47,8 @@ type overlayModel struct {
 	note   string // короткое сообщение внизу
 	pin    Deal   // лот, который человек выбрал сам
 	pinAt  time.Time
-	lost   bool // этого лота в списке уже нет
+	lost   bool    // этого лота в списке уже нет
+	room   float64 // сколько места по высоте; 0, если сколько угодно
 }
 
 // choose запоминает лот, который человек выбрал сам. Такой лот не подменяем
@@ -92,7 +93,23 @@ type hit struct {
 const (
 	overW    = 430
 	overRows = 6
+	rowH     = 56.0
+
+	overPart = .42 // какую часть экрана по высоте окошку можно занять
 )
+
+// fit говорит, сколько строк поместится, если остальное занимает fixed.
+func (m *overlayModel) fit(fixed float64, most int) int {
+	if m.room <= 0 {
+		return most
+	}
+	return min(max(int((m.room-fixed)/rowH), 2), most)
+}
+
+// overSpot это место окошка, пока его никуда не перетащили: справа у верхнего края.
+func overSpot(width int, scale float64) (x, y int) {
+	return width - int((overW+24)*scale), int(12 * scale)
+}
 
 // buyable это лоты по карману: сначала жирные, потом лучшие из остальных, а в
 // конце те, где прибыль меньше, чем просили.
@@ -132,8 +149,7 @@ func (m *overlayModel) farming() (out []farmTip) {
 }
 
 // page отрезает от списка то, что помещается в окошко, начиная со skip.
-func page[T any](list []T, skip *int) ([]T, int) {
-	most := overRows + 2
+func page[T any](list []T, skip *int, most int) ([]T, int) {
 	*skip = min(max(*skip, 0), max(len(list)-most, 0))
 	list = list[*skip:]
 	if len(list) > most {
@@ -213,7 +229,7 @@ func short(n int64) string {
 func subLine(id string, q, p, amount int) string {
 	it := itemByID[id]
 	v := Variant{Q: -1, P: int16(p)}
-	if it != nil && it.Cat == "art" {
+	if it != nil && graded(id) {
 		v.Q = int16(q)
 	}
 	s := v.label()
@@ -247,7 +263,8 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 	if !ok {
 		t = themes["green"]
 	}
-	const head, rowH, foot, detail = 54.0, 56.0, 36.0, 158.0
+	const head, foot, detail = 54.0, 36.0, 158.0
+	const pickH = 46.0 // кнопка «Обвести вещи»
 	tabs := 44.0
 	tip := farmLine(m.st.FarmUp)
 	if tip != "" {
@@ -259,24 +276,25 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 		idx, m.sel = 0, ds[0].Key
 	}
 	// Выбранная строка всегда на виду.
-	m.top = min(max(m.top, idx-overRows+1, 0), max(idx, 0), max(len(ds)-overRows, 0))
+	rows := m.fit(head+tabs+foot+detail, overRows)
+	m.top = min(max(m.top, idx-rows+1, 0), max(idx, 0), max(len(ds)-rows, 0))
 	shown := ds[min(m.top, len(ds)):]
-	if len(shown) > overRows {
-		shown = shown[:overRows]
+	if len(shown) > rows {
+		shown = shown[:rows]
 	}
 	hold, farm := m.selling(), m.farming()
+	most := m.fit(head+tabs+foot+32, overRows+2)
 	more := 0 // сколько строк осталось ниже
 	if m.tab == tabSell {
-		hold, more = page(hold, &m.skip)
+		hold, more = page(hold, &m.skip, most)
 	} else if m.tab == tabFarm {
-		farm, more = page(farm, &m.skip)
+		farm, more = page(farm, &m.skip, most)
 	}
 	var worth []worthItem
 	if m.tab == tabWorth && m.st.Worth != nil {
-		worth, more = page(m.st.Worth.Items, &m.skip)
+		worth, more = page(m.st.Worth.Items, &m.skip, m.fit(head+tabs+foot+32+pickH, overRows+2))
 	}
 
-	const pickH = 46.0 // кнопка «Обвести вещи»
 	h := head + tabs + foot
 	switch {
 	case m.tab == tabWorth:
@@ -425,7 +443,7 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 				if len(w.Also) > 0 {
 					name += " или " + nameOf(w.Also[0]) // значок у них один и тот же
 				}
-				zone(1, y, overW-2, rowH, "copy", w.ID)
+				zone(1, y, overW-2, rowH, "copy", nameOf(w.ID))
 			} else {
 				c.text(28, y+36, "?", "tight", 28, t.dim)
 				c.box(14, y+46, 42, 3, 1.5, rankColors[w.Rank])
@@ -480,7 +498,7 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 				sub = "из тайников, " + sub
 			}
 			c.text(68, y+44, c.fit(sub, "text", 14, room), "text", 14, t.dim)
-			zone(1, y, overW-2, rowH, "copy", f.ID)
+			zone(1, y, overW-2, rowH, "copy", nameOf(f.ID))
 			y += rowH
 		}
 		below(y)
@@ -510,7 +528,7 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 			}
 			b := c.right(overW-16, y+44, g, "text", 13.5, col)
 			room := overW - 16 - 68 - math.Max(a, b) - 12
-			c.text(68, y+26, c.fit(nameOf(p.ID), "bold", 16, room), "bold", 16, t.text)
+			c.text(68, y+26, c.fit(titleOf(p.ID, p.Name), "bold", 16, room), "bold", 16, t.text)
 			sub := subLine(p.ID, p.Q, max(p.P, p.To), p.Amount)
 			if sub != "" {
 				sub += ", "
@@ -535,7 +553,7 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 				}
 			}
 			c.text(68, y+44, c.fit(strings.TrimSuffix(sub, ", "), "text", 14, room), "text", 14, col)
-			zone(1, y, overW-2, rowH, "copy", p.ID)
+			zone(1, y, overW-2, rowH, "copy", titleOf(p.ID, p.Name))
 			y += rowH
 		}
 		below(y)
@@ -579,7 +597,7 @@ func drawOverlay(m *overlayModel, scale float64) (*image.RGBA, []hit) {
 			}
 			b := c.right(overW-16, y+44, "за "+short(d.Buy), "text", 14, dim)
 			room := overW - 16 - 68 - math.Max(a, b) - 12
-			c.text(68, y+26, c.fit(nameOf(d.ID), "bold", 16, room), "bold", 16, t.text)
+			c.text(68, y+26, c.fit(d.title(), "bold", 16, room), "bold", 16, t.text)
 			sub := subLine(d.ID, d.Q, d.P, d.Amount)
 			if d.To > 0 {
 				sub += ", точить до +" + itoa(int64(d.To))
@@ -659,7 +677,7 @@ func (m *overlayModel) detail(c *canvas, t theme, d Deal, y float64, zone func(x
 			col color.RGBA
 		}{s, col})
 	}
-	if it != nil && it.Cat == "art" && d.Q >= 0 && d.Q < len(qualityNames) {
+	if it != nil && graded(d.ID) && d.Q >= 0 && d.Q < len(qualityNames) {
 		add(upFirst(qualityNames[d.Q]), rankOf(d.ID, d.Q))
 	}
 	if d.P > 0 {
@@ -752,7 +770,7 @@ func drawAlert(al alert, paint string, scale float64) (*image.RGBA, []hit) {
 		c.icon(17, 23, 44, al.ID)
 		room := float64(overW - 78 - 16)
 		c.text(78, 31, al.Head, "tight", 24, t.cash)
-		c.text(78, 53, c.fit(fullName(al.ID, Variant{Q: int16(al.Q), P: int16(al.P)}, al.Amount), "bold", 16, room), "bold", 16, t.text)
+		c.text(78, 53, c.fit(fullName(titleOf(al.ID, al.Name), Variant{Q: int16(al.Q), P: int16(al.P)}, al.Amount), "bold", 16, room), "bold", 16, t.text)
 		c.text(78, 75, c.fit(al.Short, "text", 14.5, room), "text", 14.5, t.text)
 	}
 	c.text(overW-31, 32, "×", "text", 26, t.dim)

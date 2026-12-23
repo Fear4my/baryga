@@ -37,12 +37,12 @@ type pager struct {
 
 const fillTTL = 45 * time.Second // меньше этого хранилище ничего не забывает
 
-// taken говорит, что спрашивать незачем: там точно лежит другая страница.
-func (p *pager) taken(host, path string, offset int) bool {
+// taken говорит, что спрашивать незачем: там ещё лежит другая страница, её помнят ttl.
+func (p *pager) taken(host, path string, offset int, ttl time.Duration) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	f, ok := p.fills[host+path]
-	return ok && f.offset != offset && time.Since(f.at) < fillTTL
+	return ok && f.offset != offset && time.Since(f.at) < ttl
 }
 
 // right говорит, та ли это страница, которую просили.

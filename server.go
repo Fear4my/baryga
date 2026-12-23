@@ -18,6 +18,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -53,9 +54,7 @@ type stateView struct {
 	FarmAll []farmPrice    `json:"farmAll"`
 	Stash   []farmPrice    `json:"stash"`
 	Cases   []caseView     `json:"cases"`
-	Arts    []artView      `json:"arts"`
-	ArtLots []Deal         `json:"artLots"` // выгодные лоты на артефакты, которые берут
-	ArtWait int            `json:"artWait"` // сколько артефактов ещё не посчитано
+	ArtLots []Deal         `json:"artLots"` // «Ликвид»: выгодные лоты на артефакты из списка
 	NoCase  []string       `json:"noCase"`  // вещи из кейсов, которых нет в базе предметов
 	Wallet  walletView     `json:"wallet"`
 	Favs    []favView      `json:"favs"`
@@ -65,7 +64,8 @@ type stateView struct {
 	Config  map[string]any `json:"config"`
 	Now     int64          `json:"now"`
 	Update  updateView     `json:"update"`
-	Worth   *worthView     `json:"worth"` // что обвели на экране, null если ещё ничего
+	Window  bool           `json:"window"` // открыто отдельное окно
+	Worth   *worthView     `json:"worth"`  // что обвели на экране, null если ещё ничего
 	Limits  limitView      `json:"limits"`
 }
 
@@ -121,7 +121,7 @@ func (a *App) view() stateView {
 	w := a.wallet()
 	v := stateView{App: appVersion, Version: a.version, Demo: a.market.Demo(), NetErr: a.netErr, HookErr: a.hookErr,
 		LastID: a.lastID, LastAt: a.lastAt.UnixMilli(), Fresh: a.fresh, Fats: a.fats, FatP: a.fatProfit(), MinP: a.minProfit(),
-		Spend: a.spendable(), Now: now.UnixMilli(), Update: a.up.view(), Worth: a.worthNow(), Limits: a.lim.view(now), Deals: []Deal{}, Small: []Deal{}, Sharps: []Deal{}, FarmUp: a.farmNews(now), FarmAll: a.farmPrices(farmList), Stash: a.farmPrices(stashList), Cases: a.caseViews(now), Arts: a.artViews(), ArtLots: []Deal{}, ArtWait: a.artsLeft(), NoCase: append([]string{}, caseMissing...), Favs: []favView{}, Alerts: append([]alert{}, a.alerts...), Blurry: a.blurryAt, BadLots: a.blurryLots}
+		Spend: a.spendable(), Now: now.UnixMilli(), Update: a.up.view(), Window: a.windows > 0, Worth: a.worthNow(), Limits: a.lim.view(now), Deals: []Deal{}, Small: []Deal{}, Sharps: []Deal{}, FarmUp: a.farmNews(now), FarmAll: a.farmPrices(farmList), Stash: a.farmPrices(stashList), Cases: a.caseViews(now), ArtLots: []Deal{}, NoCase: append([]string{}, caseMissing...), Favs: []favView{}, Alerts: append([]alert{}, a.alerts...), Blurry: a.blurryAt, BadLots: a.blurryLots}
 	switch {
 	case errors.Is(a.fatal, errKey):
 		v.Problem = "key"
@@ -168,10 +168,11 @@ func (a *App) view() stateView {
 			all = append(all, d)
 		}
 		for _, d := range s.picks {
-			if a.hidden[d.Key] || d.Ends-now.UnixMilli() < 60000 || !a.chosen(d) || d.Percent < a.cfg.ArtPercent {
+			if a.hidden[d.Key] || d.Ends-now.UnixMilli() < 60000 || !a.chosen(d) || !a.goodPick(s, d) {
 				continue
 			}
 			d.Afford = !w.Known || d.Buy <= v.Spend
+			d.Fat = a.fat(d)
 			v.ArtLots = append(v.ArtLots, d)
 		}
 		for _, d := range s.sharps {
@@ -186,31 +187,9 @@ func (a *App) view() stateView {
 	if rest := v.Total - v.Scanned + v.Stale; done >= 15 && rest > 0 {
 		v.Left = now.Sub(a.started).Minutes() / float64(done) * float64(rest)
 	}
-	if w.Known {
-		var can []int
-		var sub []Deal
-		for i, d := range all {
-			if d.Afford {
-				can = append(can, i)
-				sub = append(sub, d)
-			}
-		}
-		for _, i := range pickPlan(sub, v.Spend) {
-			all[can[i]].Plan = true
-		}
-	}
-	sort.SliceStable(all, func(i, j int) bool {
-		if all[i].Plan != all[j].Plan {
-			return all[i].Plan
-		}
-		if all[i].Afford != all[j].Afford {
-			return all[i].Afford
-		}
-		if all[i].Fat != all[j].Fat {
-			return all[i].Fat
-		}
-		return score(all[i]) > score(all[j])
-	})
+	a.arrange(all, w.Known, v.Spend)
+	a.arrange(v.ArtLots, w.Known, v.Spend)
+	v.ArtLots = v.ArtLots[:min(len(v.ArtLots), 200)]
 	if len(all) > 400 {
 		all = all[:400]
 	}
@@ -258,14 +237,43 @@ func (a *App) view() stateView {
 	}
 	c := a.cfg
 	v.Config = map[string]any{"region": c.Region, "clientId": c.ClientID, "hasSecret": c.Secret != "",
-		"hasWebhook": c.Webhook != "", "discordOn": c.DiscordOn, "minPercent": c.MinPercent, "artPercent": c.ArtPercent, "minProfit": c.MinProfit,
+		"hasWebhook": c.Webhook != "", "discordOn": c.DiscordOn, "minPercent": c.MinPercent, "artPercent": c.ArtPercent, "liquid": len(liquid), "minProfit": c.MinProfit,
 		"auto": c.Auto, "either": c.Either, "fee": c.Fee, "reserve": c.Reserve, "days": c.Days, "minSales": c.MinSales,
 		"off": append([]string{}, c.Off...), "gearRanks": append([]string{}, c.GearRanks...), "artRanks": append([]string{}, c.ArtRanks...), "banned": append([]string{}, c.Banned...), "paint": c.Paint, "sound": c.Sound, "fatOn": c.FatOn, "fatPercent": c.FatPercent, "fatProfit": c.FatProfit, "fatSound": c.FatSound, "paused": c.Paused, "background": c.Background, "copy": c.Copy,
-		"hasOverlay": a.over != nil, "sharpOn": c.SharpOn, "sharpTo": c.SharpTo, "sharpCost": c.SharpCost, "farmOn": c.FarmOn, "farm": append([]string{}, c.Farm...), "farmList": farmList, "stashOn": c.StashOn, "stashList": stashList, "farmPercent": c.FarmPercent, "overlay": c.Overlay, "overlayKey": c.OverlayKey, "overlayZoom": c.OverlayZoom, "overlayKeys": overlayKeys, "pickKey": pickKey(c.OverlayKey), "readMoney": c.ReadMoney, "lotsKnown": c.LotsAt[2] > 0, "overlayErr": ""}
+		"appWindow": c.AppWindow || a.inWindow, "hasWindow": hasWindow(), "hasOverlay": a.over != nil, "sharpOn": c.SharpOn, "sharpTo": c.SharpTo, "sharpCost": c.SharpCost, "farmOn": c.FarmOn, "farm": append([]string{}, c.Farm...), "farmList": farmList, "stashOn": c.StashOn, "stashList": stashList, "farmPercent": c.FarmPercent, "overlay": c.Overlay, "overlayKey": c.OverlayKey, "overlayZoom": c.OverlayZoom, "overlayMoved": c.OverlayMoved, "overlayKeys": overlayKeys, "pickKey": pickKey(c.OverlayKey), "readMoney": c.ReadMoney, "lotsKnown": c.LotsAt[2] > 0, "overlayErr": ""}
 	if a.over != nil {
 		v.Config["overlayErr"] = a.over.problem()
 	}
 	return v
+}
+
+// arrange отмечает лоты, которые стоит взять на эти деньги, и ставит лучшие вперёд.
+func (a *App) arrange(l []Deal, known bool, cash int64) {
+	if known {
+		var can []int
+		var sub []Deal
+		for i, d := range l {
+			if d.Afford {
+				can = append(can, i)
+				sub = append(sub, d)
+			}
+		}
+		for _, i := range pickPlan(sub, cash) {
+			l[can[i]].Plan = true
+		}
+	}
+	sort.SliceStable(l, func(i, j int) bool {
+		if l[i].Plan != l[j].Plan {
+			return l[i].Plan
+		}
+		if l[i].Afford != l[j].Afford {
+			return l[i].Afford
+		}
+		if l[i].Fat != l[j].Fat {
+			return l[i].Fat
+		}
+		return score(l[i]) > score(l[j])
+	})
 }
 
 func (a *App) opts(s *itemState, now time.Time) quoteOpts {
@@ -351,6 +359,7 @@ type lotView struct {
 	P    int    `json:"p"`
 	B    string `json:"b"`
 	Ends int64  `json:"ends"`
+	Name string `json:"name,omitempty"`
 }
 
 func (a *App) itemPage(ctx context.Context, id string) (*itemPage, error) {
@@ -383,7 +392,7 @@ func (a *App) itemPage(ctx context.Context, id string) (*itemPage, error) {
 	}
 	for _, l := range lots {
 		if l.Buyout > 0 {
-			p.Lots = append(p.Lots, lotView{l.Buyout, int64(l.Unit()), int(l.Amount), int(l.V.Q), int(l.V.P), l.V.Bonus.String(), int64(l.End)})
+			p.Lots = append(p.Lots, lotView{l.Buyout, int64(l.Unit()), int(l.Amount), int(l.V.Q), int(l.V.P), l.V.Bonus.String(), int64(l.End), l.V.Bonus.moduleName()})
 		}
 	}
 	a.mu.Lock()
@@ -402,6 +411,9 @@ type server struct {
 	token string
 	host  string
 	open  func()
+
+	mu   sync.Mutex
+	tabs []*context.CancelFunc // вкладки на связи, от старых к новым
 }
 
 // ok пускает только наше окно: у него есть секретный пропуск в куке.
@@ -435,7 +447,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Referrer-Policy", "no-referrer")
 			// Кука строгая, поэтому на главную переходим уже со своей страницы.
-			w.Write([]byte(`<!doctype html><meta charset="utf-8"><title>Барыч</title><style>html{background:#1c4744}</style><script>location.replace("/")</script>`))
+			w.Write([]byte(`<!doctype html><meta charset="utf-8"><title>Барыч</title><style>html{background:#1c4744}</style><script>location.replace("/"+location.hash)</script>`))
 			return
 		}
 	}
@@ -464,15 +476,46 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	http.FileServerFS(sub).ServeHTTP(w, r)
 }
 
+// tabsMost это сколько вкладок держим на связи. Браузер открывает к одному адресу не
+// больше шести соединений, и если вкладки займут их все, зависнут все сразу.
+const tabsMost = 3
+
+// join запоминает вкладку, а самую старую из лишних отпускает: она подключится снова.
+func (s *server) join(ctx context.Context) (context.Context, func()) {
+	ctx, stop := context.WithCancel(ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tabs = append(s.tabs, &stop)
+	if len(s.tabs) > tabsMost {
+		(*s.tabs[0])()
+		s.tabs = slices.Clone(s.tabs[1:])
+	}
+	return ctx, func() {
+		stop()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.tabs = slices.DeleteFunc(s.tabs, func(x *context.CancelFunc) bool { return x == &stop })
+	}
+}
+
 func (s *server) events(w http.ResponseWriter, r *http.Request) {
 	a := s.app
+	ctx, leave := s.join(r.Context())
+	defer leave()
 	c := make(chan struct{}, 1)
 	a.mu.Lock()
 	a.subs[c], a.seenSub = true, true
+	win := 0
+	if r.URL.Query().Get("w") != "" {
+		win = 1
+		a.bump() // вкладка браузера увидит, что окно открылось, и закроется
+	}
+	a.windows += win
 	a.mu.Unlock()
 	defer func() {
 		a.mu.Lock()
 		delete(a.subs, c)
+		a.windows -= win
 		a.lastSub = time.Now()
 		a.mu.Unlock()
 	}()
@@ -485,10 +528,10 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 	defer tick.Stop()
 	for {
 		select {
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			return
 		case <-c:
-			sleep(r.Context(), 700*time.Millisecond) // не чаще, чем глаз успевает
+			sleep(ctx, 700*time.Millisecond) // не чаще, чем глаз успевает
 			select {
 			case <-c:
 			default:
@@ -561,6 +604,20 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			reply(w, p)
+		case "patches":
+			reply(w, a.patchesView(time.Now()))
+		case "prices":
+			id := r.URL.Query().Get("id")
+			if itemByID[id] == nil {
+				fail(w, "Такого предмета нет")
+				return
+			}
+			a.mu.Lock()
+			p, idle := a.prices, a.cfg.Paused || a.rush || a.market.Demo()
+			a.mu.Unlock()
+			v := p.view(id, time.Now())
+			v.Idle, v.Bands = idle, append(v.Bands, a.patchBands(id)...)
+			reply(w, v)
 		default:
 			http.NotFound(w, r)
 		}
@@ -631,6 +688,10 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		}
 	case "update":
 		a.update()
+	case "show":
+		if a.page != nil {
+			go a.page()
+		}
 	case "quit":
 		defer a.stop("")
 	case "own":

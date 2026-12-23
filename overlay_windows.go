@@ -455,7 +455,7 @@ func (o *overlayWin) news() {
 		if al.ID == "" {
 			o.say(al.Head + ". " + al.Short)
 		} else {
-			o.say(al.Head + ": " + nameOf(al.ID))
+			o.say(al.Head + ": " + titleOf(al.ID, al.Name))
 		}
 		o.paint(true)
 	} else {
@@ -488,7 +488,7 @@ func (o *overlayWin) put() {
 	o.scale = o.dpi * float64(o.app.cfg.OverlayZoom) / 100
 	o.app.mu.Unlock()
 	if !moved {
-		x, y = int(o.mon.r-o.mon.l)-int((overW+24)*o.scale), int(90*o.scale)
+		x, y = overSpot(int(o.mon.r-o.mon.l), o.scale)
 	}
 	o.x, o.y = o.mon.l+int32(x), o.mon.t+int32(y)
 }
@@ -551,6 +551,7 @@ func (o *overlayWin) paint(force bool) {
 		o.m.st = o.app.view()
 	}
 	o.version, o.drawn = ver, time.Now()
+	o.m.room = float64(o.mon.b-o.mon.t) * overPart / o.scale
 	img, hits := drawOverlay(&o.m, o.scale)
 	o.hits = hits
 	o.w, o.h = img.Rect.Dx(), img.Rect.Dy()
@@ -587,12 +588,12 @@ func (o *overlayWin) push(img *image.RGBA) {
 	call(user32, "ReleaseDC", 0, screen)
 }
 
-func (o *overlayWin) copyName(id string) bool {
+func (o *overlayWin) copyName(name string) bool {
 	if call(user32, "OpenClipboard", o.hwnd) == 0 {
 		return false
 	}
 	defer call(user32, "CloseClipboard")
-	u := syscall.StringToUTF16(nameOf(id))
+	u := syscall.StringToUTF16(name)
 	mem := call(kernel32, "GlobalAlloc", 2, uintptr(len(u)*2))
 	p := call(kernel32, "GlobalLock", mem)
 	if p == 0 {
@@ -688,13 +689,13 @@ func (o *overlayWin) act(h hit) {
 		for _, d := range o.m.buyable() {
 			if d.Key == h.arg {
 				o.m.choose(d)
-				o.m.copied = o.copyName(d.ID)
+				o.m.copied = o.copyName(d.title())
 				break
 			}
 		}
 	case "copy":
 		if o.copyName(h.arg) {
-			o.say("Скопировано: " + nameOf(h.arg))
+			o.say("Скопировано: " + h.arg)
 		}
 	case "buy":
 		if _, err := o.app.buy(h.arg); err != nil {
@@ -726,7 +727,7 @@ func (o *overlayWin) step(n int) {
 		return
 	}
 	if d := o.m.move(n); d != nil {
-		o.m.copied = o.copyName(d.ID)
+		o.m.copied = o.copyName(d.title())
 	}
 	o.paint(true)
 }
@@ -1190,7 +1191,7 @@ func (o *overlayWin) proc(hwnd, msg, wp, lp uintptr) uintptr {
 		return 0
 	case wmEndSession:
 		if wp != 0 {
-			o.app.saveCache() // компьютер выключают, другого случая не будет
+			o.app.saveAll() // компьютер выключают, другого случая не будет
 		}
 		return 0
 	case wmClose:

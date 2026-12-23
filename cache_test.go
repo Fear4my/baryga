@@ -571,12 +571,12 @@ func TestPromising(t *testing.T) {
 	r := rand.New(rand.NewSource(7))
 	now := time.Now()
 	yes, no := 0, 0
-	for n := 0; n < 4000; n++ {
+	for n := 0; n < 12000; n++ {
 		var lots []Lot
 		var sales []Sale
 		spread := .02 + r.Float64()*.5
 		pick := func() (Variant, int32) {
-			return Variant{Q: int16(r.Intn(2)), P: int16(r.Intn(2) * 5)}, []int32{1, 1, 1, 50}[r.Intn(4)]
+			return Variant{Q: int16(r.Intn(2)), P: int16(r.Intn(2) * 5)}, []int32{1, 1, 1, 1, 1, 10, 40, 50}[r.Intn(8)]
 		}
 		for i := r.Intn(12) + 1; i > 0; i-- {
 			v, k := pick()

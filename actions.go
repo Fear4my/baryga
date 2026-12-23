@@ -78,7 +78,7 @@ func (a *App) setConfig(set map[string]json.RawMessage) error {
 	c := *a.cfg
 	fields := map[string]any{"minPercent": &c.MinPercent, "artPercent": &c.ArtPercent, "minProfit": &c.MinProfit, "auto": &c.Auto, "either": &c.Either,
 		"fee": &c.Fee, "reserve": &c.Reserve, "days": &c.Days, "minSales": &c.MinSales, "off": &c.Off, "gearRanks": &c.GearRanks, "artRanks": &c.ArtRanks,
-		"paint": &c.Paint, "sound": &c.Sound, "fatOn": &c.FatOn, "fatPercent": &c.FatPercent, "fatProfit": &c.FatProfit, "fatSound": &c.FatSound, "paused": &c.Paused, "background": &c.Background, "copy": &c.Copy, "sharpOn": &c.SharpOn, "sharpTo": &c.SharpTo, "sharpCost": &c.SharpCost, "farmOn": &c.FarmOn, "farm": &c.Farm, "stashOn": &c.StashOn, "farmPercent": &c.FarmPercent, "overlay": &c.Overlay, "overlayKey": &c.OverlayKey, "overlayZoom": &c.OverlayZoom, "readMoney": &c.ReadMoney, "discordOn": &c.DiscordOn}
+		"paint": &c.Paint, "sound": &c.Sound, "fatOn": &c.FatOn, "fatPercent": &c.FatPercent, "fatProfit": &c.FatProfit, "fatSound": &c.FatSound, "paused": &c.Paused, "background": &c.Background, "appWindow": &c.AppWindow, "copy": &c.Copy, "sharpOn": &c.SharpOn, "sharpTo": &c.SharpTo, "sharpCost": &c.SharpCost, "farmOn": &c.FarmOn, "farm": &c.Farm, "stashOn": &c.StashOn, "farmPercent": &c.FarmPercent, "overlay": &c.Overlay, "overlayKey": &c.OverlayKey, "overlayZoom": &c.OverlayZoom, "overlayMoved": &c.OverlayMoved, "readMoney": &c.ReadMoney, "discordOn": &c.DiscordOn}
 	for k, raw := range set {
 		p, ok := fields[k]
 		if !ok || json.Unmarshal(raw, p) != nil {
@@ -109,6 +109,9 @@ func (a *App) setConfig(set map[string]json.RawMessage) error {
 		}
 	}
 	again := c.SharpOn != a.cfg.SharpOn || c.SharpTo != a.cfg.SharpTo || c.SharpCost != a.cfg.SharpCost || c.Fee != a.cfg.Fee
+	if c.AppWindow != a.cfg.AppWindow && a.page != nil {
+		go a.page() // открываем по-новому, а старая страница закроется сама
+	}
 	*a.cfg = c
 	for _, s := range a.st {
 		if again && catOf(s.id) == "art" {
@@ -227,7 +230,7 @@ func (a *App) buy(key string) (string, error) {
 				}
 			}
 			w.Next++
-			w.Purchases = append(w.Purchases, Purchase{N: w.Next, ID: d.ID, Q: d.Q, P: d.P, Bonus: bonus, Amount: d.Amount,
+			w.Purchases = append(w.Purchases, Purchase{N: w.Next, ID: d.ID, Name: d.Name, Q: d.Q, P: d.P, Bonus: bonus, Amount: d.Amount,
 				To: d.To, Extra: d.Cost, Buy: d.Buy, Target: d.SellTotal, Bought: time.Now().UnixMilli(), DealKey: key, FromCash: w.Known && !paid})
 			if w.Known && !paid {
 				w.Balance -= d.Buy

@@ -24,7 +24,7 @@ func TestCases(t *testing.T) {
 			sales = append(sales, Sale{Price: int64(p), Amount: 1, Time: stamp(now.Add(-time.Duration(h * float64(time.Hour)))), V: Variant{Q: -1}},
 				Sale{Price: 9e6, Amount: 1, Time: stamp(now.Add(-time.Duration(h * float64(time.Hour)))), V: Variant{Q: -1, P: 15}}) // заточенный не в счёт
 		}
-		c := caseOf(id, nil, sales, now)
+		c := caseOf(id, nil, sales, nil, now)
 		if c.Verdict != want || c.Days < 100 || c.Low > c.Now || c.High < c.Now {
 			t.Errorf("ждал %q, вышло %+v", want, c)
 		}
@@ -40,7 +40,7 @@ func TestCases(t *testing.T) {
 	try("", .3, wave(45)) // посередине
 	try("wait", .3, wave(27))
 	try("flat", .02, wave(0))
-	if c := caseOf(id, nil, soldAt(now, time.Hour, 5, 5, 5, 5), now); c.Verdict != "few" {
+	if c := caseOf(id, nil, soldAt(now, time.Hour, 5, 5, 5, 5), nil, now); c.Verdict != "few" {
 		t.Errorf("%+v", c)
 	}
 }

@@ -36,7 +36,6 @@ type itemState struct {
 	farm     farmPrice
 	crate    casePrice    // если вещь из кейса
 	stock    map[kind]int // сколько каких лотов стоит, если артефакт
-	need     []demand     // и какой на него спрос
 	cheapest int64
 	lucky    bool       // в прошлый запуск тут были выгодные лоты
 	never    bool       // ни лотов, ни продаж: на аукцион его не выставить
@@ -122,10 +121,20 @@ type App struct {
 	gains      []drop // то же, но пришло: по этому видно, что почту забрали
 	up         updater
 	lotsMu     sync.Mutex
-	lotShift   time.Duration // насколько часы компьютера расходятся с аукционом
-	over       overlayer     // окошко поверх игры, nil если его нет
-	worth      *worthView    // что обвели на экране, чтобы узнать цену
-	quit       chan string   // сюда приходит просьба закрыться; непустая строка это что запустить вместо себя
+	lotShift   time.Duration   // насколько часы компьютера расходятся с аукционом
+	over       overlayer       // окошко поверх игры, nil если его нет
+	page       func()          // открывает страницу: вкладкой или отдельным окном
+	inWindow   bool            // отдельное окно попросили при запуске
+	windows    int             // сколько отдельных окон сейчас на связи
+	worth      *worthView      // что обвели на экране, чтобы узнать цену
+	prices     *archive        // цены по дням за много месяцев
+	patches    []patchNote     // патчноуты, от новых к старым
+	patched    map[string]bool // что в них меняли: историю этих вещей читаем, даже если сделки по ним выключены
+	patchSeen  *patchView      // готовая вкладка «Патчноуты», считать её долго
+	patchAt    time.Time
+	pastStop   time.Time   // до какого времени прошлое не читать: аукциону плохо
+	rush       bool        // после запуска ещё не всё осмотрели
+	quit       chan string // сюда приходит просьба закрыться; непустая строка это что запустить вместо себя
 }
 
 func newApp(dir, apiURL string) *App {
@@ -180,10 +189,17 @@ func (a *App) restart() {
 	a.gen++
 	a.drops, a.gains = nil, nil // в другом регионе и деньги другие
 	if a.cfg.ClientID != "" && a.cfg.Secret != "" {
-		a.market = newAPI(a.apiURL, a.cfg.Region, a.cfg.ClientID, a.cfg.Secret, a.lim)
+		m := newAPI(a.apiURL, a.cfg.Region, a.cfg.ClientID, a.cfg.Secret, a.lim)
+		a.market = m
+		a.turnPrices(pricesPath(a.dir, a.cfg.Region), a.cfg.Region)
+		m.onSales = a.keepSales(a.prices)
 	} else {
-		a.market = newDemo(time.Now().UnixNano())
+		m := newDemo(time.Now().UnixNano())
+		a.market = m
+		a.turnPrices("", "demo")
+		m.onSales = a.keepSales(a.prices)
 	}
+	a.rush, a.pastStop = true, time.Time{}
 	a.fatal, a.netErr, a.hookErr = nil, "", ""
 	a.learn()
 	a.st, a.order = map[string]*itemState{}, nil
@@ -232,6 +248,9 @@ func (a *App) restart() {
 		go a.worker(ctx, a.gen, who)
 	}
 	go a.notifier(ctx, a.gen)
+	if !a.market.Demo() {
+		go a.historian(ctx, a.gen)
+	}
 	a.wallet()
 	a.bump()
 }
@@ -271,6 +290,9 @@ func (a *App) banned(id string) bool { return slices.Contains(a.cfg.Banned, id) 
 // остальным достаётся больше запросов.
 func (a *App) skip(id string) bool {
 	cat := catOf(id)
+	if id == moduleID { // модули бывают любого цвета, их отсеет chosen
+		return a.catOff(cat) || a.banned(id) || len(a.cfg.GearRanks) == 0
+	}
 	return a.catOff(cat) || a.banned(id) || (isGear(cat) && !slices.Contains(a.cfg.GearRanks, rankName(id, -1)))
 }
 
@@ -286,6 +308,9 @@ func (a *App) chosen(d Deal) bool {
 	if a.isFav(d.ID) {
 		return true
 	}
+	if d.ID == moduleID && !slices.Contains(a.cfg.GearRanks, rankName(d.ID, d.Q)) {
+		return false
+	}
 	return !a.skip(d.ID) && (catOf(d.ID) != "art" || slices.Contains(a.cfg.ArtRanks, rankName(d.ID, d.Q)))
 }
 
@@ -293,7 +318,7 @@ func (a *App) chosen(d Deal) bool {
 // в один процент никто не увидит, и проверять ради неё каждые две минуты незачем.
 func (a *App) shows(s *itemState) bool {
 	return slices.ContainsFunc(s.deals, func(d Deal) bool { return d.Percent >= a.cfg.MinPercent || a.passes(d) }) ||
-		slices.ContainsFunc(s.picks, func(d Deal) bool { return d.Percent >= a.cfg.ArtPercent })
+		slices.ContainsFunc(s.picks, func(d Deal) bool { return a.goodPick(s, d) })
 }
 
 const dealSales = 5 * time.Minute // продажи старше этого для совета не годятся: цена могла упасть
@@ -358,7 +383,7 @@ var squad = []job{digger, scout, scout, watcher}
 const squads = 8
 
 // next выбирает, кого проверить следующим. Копатель читает длинную историю для
-// «Фарма», «Кейсов» и «Артефактов»: так вкладки заполняются, но сделкам не
+// «Фарма», «Кейсов» и «Ликвида»: так вкладки заполняются, но сделкам не
 // мешают. dig значит «читай длинную».
 func (a *App) next(who job) (best *itemState, dig bool) {
 	a.mu.Lock()
@@ -456,6 +481,7 @@ func (a *App) next(who job) (best *itemState, dig bool) {
 			unseen, unseenR = s, r
 		}
 	}
+	a.rush = rush
 	guard := who&^helper == watcher
 	if rush && who&helper != 0 {
 		who = scout
@@ -546,36 +572,27 @@ func fetchLots(ctx context.Context, m Market, id string, pages int, upTo int64) 
 func (a *App) promising(lots []Lot) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	type kind struct {
-		v Variant
-		b int
-	}
-	by := map[kind][]Lot{}
-	for _, l := range lots {
-		if l.Buyout > 0 && l.Amount > 0 {
-			k := kind{l.V, bucket(l.Amount)}
-			by[k] = append(by[k], l)
+	for i, l := range lots {
+		if l.Buyout <= 0 || l.Amount <= 0 {
+			continue
 		}
-	}
-	for _, same := range by {
-		if len(same) == 1 {
+		var others []float64
+		for j, o := range lots {
+			if i != j && o.Buyout > 0 && o.Amount > 0 && o.V.like(l.V) && samePack(o.Amount, l.Amount) {
+				others = append(others, o.Unit())
+			}
+		}
+		top := ceiling(l, i, lots)
+		if len(others) > 0 {
+			sort.Float64s(others)
+			top = math.Min(top, quantile(others, .25))
+		}
+		if math.IsInf(top, 1) {
 			return true // сравнить не с чем, нужны продажи
 		}
-		for i, l := range same {
-			var others []float64
-			for j, o := range same {
-				if i != j {
-					others = append(others, o.Unit())
-				}
-			}
-			sort.Float64s(others)
-			d := makeDeal("", l, Quote{Sell: quantile(others, .25), PerDay: 1}, a.cfg.Fee)
-			if d.Profit > 0 && (d.Percent >= a.cfg.MinPercent || a.passes(d)) {
-				return true
-			}
-			if i > len(same)/2 {
-				break // дальше только дороже
-			}
+		d := makeDeal("", l, Quote{Sell: top, PerDay: 1}, a.cfg.Fee)
+		if d.Profit > 0 && (d.Percent >= a.cfg.MinPercent || a.passes(d)) {
+			return true
 		}
 	}
 	return false
@@ -805,7 +822,6 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int, dig bool) error {
 		if len(whole) >= total {
 			s.stock = countLots(whole)
 		}
-		s.need = demandOf(s.long(), s.stock, deepCov+now.Sub(deepAt).Hours()/24, now)
 	}
 	a.sharpen(s, now)
 	if s.picks = nil; art && !deepAt.IsZero() {
@@ -821,7 +837,7 @@ func (a *App) scan(ctx context.Context, s *itemState, gen int, dig bool) error {
 		s.farm = farmOf(s.id, lots, s.long(), now)
 	}
 	if inCases(s.id) && !s.deepAt.IsZero() {
-		s.crate = caseOf(s.id, lots, s.long(), now)
+		s.crate = caseOf(s.id, lots, s.long(), a.pastOf(s.id), now)
 	}
 	s.perDay = float64(len(sales)) / math.Max(covered, 1.0/24)
 	if a.lastAt = now; total > 0 {
@@ -910,6 +926,7 @@ type alert struct {
 	N     int64  `json:"n"`   // номер покупки, если это о ней
 	Key   string `json:"key"` // лот, если это о лоте
 	ID    string `json:"id"`
+	Name  string `json:"name,omitempty"` // своё имя вещи, как у Deal
 	Q     int    `json:"q"`
 	P     int    `json:"p"`
 	At    int64  `json:"at"`
@@ -951,9 +968,9 @@ func (a *App) nowUnit(p *Purchase, s *itemState, now time.Time) (int64, bool) {
 	lot := Lot{Amount: int32(p.Amount), Buyout: p.Buy, End: stamp(now.Add(time.Hour)), V: v}
 	q, ok := quoteLot(lot, -1, s.lots, s.sales, a.opts(s, now))
 	price := q.Sell
-	same := func(x Variant, n int32) bool { return x == v && bucket(n) == bucket(int32(p.Amount)) }
+	same := func(x Variant, n int32) bool { return x.like(v) && samePack(n, int32(p.Amount)) }
 	if live, sure := livePrice(same, s.lots, s.sales, now); sure && (!ok || live > price*1.05) {
-		price, ok = live, true
+		price, ok = math.Min(live, ceiling(lot, -1, s.lots)), true
 	}
 	return int64(price), ok
 }
@@ -1016,7 +1033,7 @@ func (a *App) checkHeld(s *itemState, now time.Time) {
 		if p.List > 0 {
 			do = "Твой лот за " + short(p.List) + ", а можно за "
 		}
-		a.tell(alert{N: p.N, ID: p.ID, Q: p.Q, P: p.P, Head: head, Text: do + money(total) + ", " + res,
+		a.tell(alert{N: p.N, Name: p.Name, ID: p.ID, Q: p.Q, P: p.P, Head: head, Text: do + money(total) + ", " + res,
 			Short: do + short(total) + ", " + brief})
 	}
 }
@@ -1136,7 +1153,7 @@ func (a *App) notifier(ctx context.Context, gen int) {
 				es = append(es, dealEmbed(*n.deal))
 				continue
 			}
-			e := card{"title": fullName(n.id, n.v, 1), "description": n.watch, "color": 0x5AA2E8}
+			e := card{"title": fullName(nameOf(n.id), n.v, 1), "description": n.watch, "color": 0x5AA2E8}
 			if u := iconURL(n.id); u != "" {
 				e["thumbnail"] = card{"url": u}
 			}

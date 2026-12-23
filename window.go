@@ -3,6 +3,8 @@ package main
 import (
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync"
 )
 
 // openWindow показывает программу в отдельном окне без вкладок и адресной
@@ -22,9 +24,15 @@ func openWindow(url, dir string) <-chan struct{} {
 		go func() { cmd.Wait(); close(done) }()
 		return done
 	}
-	openTab(url)
+	openTab(strings.TrimSuffix(url, windowMark))
 	return done
 }
+
+// windowMark в конце адреса говорит странице, что она в отдельном окне.
+const windowMark = "#window"
+
+// hasWindow говорит, есть ли чем открыть отдельное окно. Firefox так не умеет.
+var hasWindow = sync.OnceValue(func() bool { return len(browsers()) > 0 })
 
 // openTab открывает программу во вкладке браузера, который выбран основным.
 func openTab(url string) bool {

@@ -539,7 +539,19 @@ func TestOverlayDrawsEveryState(t *testing.T) {
 	if m.skip != 25-overRows-2 {
 		t.Error("пролистал до", m.skip)
 	}
-	m = &overlayModel{st: stateView{Deals: many}, key: "Alt+B"}
+	// На любом экране окошко занимает меньше половины высоты.
+	for _, high := range []float64{768, 1080, 1440, 2160} {
+		for _, s := range []float64{.6, .9, 1, high / 1080} {
+			for tab := range 5 {
+				m := &overlayModel{st: stateView{Deals: many, Sharps: many, FarmAll: farm, Stash: farm, Worth: worth, Wallet: walletView{Hold: lots}}, tab: tab, key: "Alt+B", room: high * overPart / s}
+				img, _ := drawOverlay(m, s)
+				if part := float64(img.Rect.Dy()) / high; part > overPart+.01 && (high > 1000 || part > .55) {
+					t.Errorf("вкладка %d, экран %.0f, размер %.2f: окошко на %.0f%% экрана", tab, high, s, part*100)
+				}
+			}
+		}
+	}
+	m = &overlayModel{st: stateView{Deals: many}, key: "Alt+B", room: 480}
 	for i := 0; i < 30; i++ {
 		m.move(1)
 		_, hits := drawOverlay(m, 1)
@@ -553,5 +565,41 @@ func TestOverlayDrawsEveryState(t *testing.T) {
 	}
 	if m.sel != "19" {
 		t.Fatal(m.sel)
+	}
+}
+
+// TestPacks: настоящий случай. Барыч предложил 40 штук за 511 982 и велел выставить
+// за 676 000, а рядом лежали 50 штук за 610 000 и 659 000.
+func TestPacks(t *testing.T) {
+	h := append(sales(40, 169000, 10, plain), sales(40, 610000, 50, plain)...)
+	h = append(h, sales(20, 16490, 1, plain)...)
+	market := []Lot{lot(511982, 40, plain), lot(169900, 10, plain), lot(174990, 10, plain), lot(610000, 50, plain), lot(646442, 50, plain), lot(659000, 50, plain)}
+	if ds := findDeals("x", market, h, opt, 5); len(ds) != 0 {
+		t.Fatalf("%+v", ds)
+	}
+	if q, ok := quoteLot(market[0], 0, market, h, opt); !ok || q.Sell > 12200 {
+		t.Errorf("40 штук оценил по %v", q.Sell)
+	}
+	// Десяток по дешёвке это по-прежнему сделка, и продавать его надо по цене десятка.
+	market[0] = lot(130000, 10, plain)
+	if ds := findDeals("x", market, h, opt, 5); len(ds) != 1 || ds[0].SellTotal != 169000 {
+		t.Errorf("%+v", ds)
+	}
+	// Пачек по 25 не продавали. Судим по тем, что больше, и не дороже полусотни целиком.
+	if q, ok := quoteLot(lot(250000, 25, plain), -1, market, h, opt); !ok || !q.Rough || q.Sell > 12200 {
+		t.Errorf("25 штук: %+v %v", q, ok)
+	}
+	// А если крупные вдруг подешевели, мелкую пачку за те же деньги не возьмут.
+	market = append(market, lot(150000, 50, plain))
+	if q, _ := quoteLot(market[0], 0, market, h, opt); q.Sell > 14250 {
+		t.Errorf("десяток дороже полусотни: %+v", q)
+	}
+	for _, x := range []struct {
+		a, b int32
+		want bool
+	}{{1, 1, true}, {1, 2, false}, {2, 3, true}, {10, 16, true}, {10, 40, false}, {50, 40, true}, {50, 49, true}, {100, 200, false}} {
+		if samePack(x.a, x.b) != x.want || samePack(x.b, x.a) != x.want {
+			t.Error(x)
+		}
 	}
 }

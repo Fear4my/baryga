@@ -171,6 +171,7 @@ type apiMarket struct {
 	region, id, secret string
 	http               *http.Client
 	lim                *limiter
+	onSales            func(id string, offset, total int, sales []Sale) // сюда попадает каждая страница истории
 }
 
 func newAPI(bases, region, id, secret string, lim *limiter) *apiMarket {
@@ -228,18 +229,23 @@ func (a *apiMarket) Partial() bool {
 }
 
 func (a *apiMarket) markDown(h *apiHost, err error) error {
-	a.mu.Lock()
-	known := h.down.After(time.Now()) // остальные работники уже ждали ответа оттуда же
-	h.down = time.Now().Add(2 * time.Minute)
-	a.mu.Unlock()
-	if !known {
-		logf("%s не отвечает: %v", h.url, err)
-	}
 	var ua x509.UnknownAuthorityError
 	var ci x509.CertificateInvalidError
 	var hn x509.HostnameError
 	var cv *tls.CertificateVerificationError
-	if errors.As(err, &ua) || errors.As(err, &ci) || errors.As(err, &hn) || errors.As(err, &cv) {
+	cert := errors.As(err, &ua) || errors.As(err, &ci) || errors.As(err, &hn) || errors.As(err, &cv)
+	a.mu.Lock()
+	known := h.down.After(time.Now()) // остальные работники уже ждали ответа оттуда же
+	rest := 2 * time.Minute
+	if cert && h != a.hosts[0] {
+		rest = time.Hour // за две минуты сертификат у запасного адреса не починят
+	}
+	h.down = time.Now().Add(rest)
+	a.mu.Unlock()
+	if !known {
+		logf("%s не отвечает: %v", h.url, err)
+	}
+	if cert {
 		return errCert
 	}
 	return errOffline
@@ -266,9 +272,18 @@ func (a *apiMarket) Demo() bool         { return false }
 func (a *apiMarket) get(ctx context.Context, path string, q url.Values, offset int, out any, look func() sheet) error {
 	var last error
 	skip := map[*apiHost]bool{}
+	old, ttl := ctx.Value(pastKey{}) != nil, fillTTL
+	if old {
+		ttl = pastRest // за прошлым не спешим, ждём с запасом
+	}
 	for _, h := range a.hosts {
-		if a.taken(h.url, path, offset) {
+		if a.taken(h.url, path, offset, ttl) {
 			skip[h] = true
+		}
+	}
+	if old && len(a.hosts) > 1 {
+		if h := a.host(nil); h != nil {
+			skip[h] = true // основной адрес нужен для свежих цен
 		}
 	}
 	for try := 0; try < len(a.hosts)+2; try++ {
@@ -315,7 +330,7 @@ func (a *apiMarket) get(ctx context.Context, path string, q url.Values, offset i
 				skip[h], last = true, errPage
 				continue
 			}
-			if !a.checkWhole(h, s.got, offset, s.total) {
+			if !old && !a.checkWhole(h, s.got, offset, s.total) {
 				last = errOffline
 				continue // есть адрес получше, спросим его
 			}
@@ -462,6 +477,9 @@ func (a *apiMarket) History(ctx context.Context, item string, offset int) ([]Sal
 			continue
 		}
 		out = append(out, Sale{Amount: int32(s.Amount), Price: s.Price, Time: stamp(s.Time), V: parseVariant(catOf(item), s.Add)})
+	}
+	if a.onSales != nil {
+		a.onSales(item, offset, r.Total, out)
 	}
 	return out, r.Total, nil
 }

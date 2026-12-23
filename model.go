@@ -14,6 +14,7 @@ import (
 type Item struct {
 	ID   string `json:"id"`
 	Name string `json:"n"`
+	Eng  string `json:"e"`
 	Cat  string `json:"c"`
 	Rank string `json:"r"`
 	Icon string `json:"i"`
@@ -54,6 +55,7 @@ var (
 	bonusMu    sync.RWMutex
 	bonusNames = []string{""}
 	bonusIndex = map[string]bonusID{"": 0}
+	bonusLast  = []bonusID{0} // третье слово модуля, 0 если это не модуль
 )
 
 func bonusOf(s string) bonusID {
@@ -69,8 +71,17 @@ func bonusOf(s string) bonusID {
 		return id
 	}
 	id = bonusID(len(bonusNames))
-	bonusNames = append(bonusNames, s)
+	bonusNames, bonusLast = append(bonusNames, s), append(bonusLast, 0)
 	bonusIndex[s] = id
+	if p := strings.Split(s, "|"); len(p) == 4 && p[0] == modMark {
+		last, ok := bonusIndex["|"+p[3]]
+		if !ok {
+			last = bonusID(len(bonusNames))
+			bonusNames, bonusLast = append(bonusNames, "|"+p[3]), append(bonusLast, 0)
+			bonusIndex["|"+p[3]] = last
+		}
+		bonusLast[id] = last
+	}
 	return id
 }
 
@@ -78,6 +89,16 @@ func (b bonusID) String() string {
 	bonusMu.RLock()
 	defer bonusMu.RUnlock()
 	return bonusNames[b]
+}
+
+// concept это номер третьего слова в имени модуля, 0 если это не модуль.
+func (b bonusID) concept() bonusID {
+	if b == 0 {
+		return 0
+	}
+	bonusMu.RLock()
+	defer bonusMu.RUnlock()
+	return bonusLast[b]
 }
 
 // Stamp это момент времени в миллисекундах.
@@ -135,7 +156,7 @@ func rankName(id string, q int) string {
 	if it == nil {
 		return rankOrder[0]
 	}
-	if it.Cat == "art" && q >= 0 && q < len(qualityRank) {
+	if graded(id) && q >= 0 && q < len(qualityRank) {
 		return qualityRank[q]
 	}
 	return it.Rank
@@ -180,11 +201,16 @@ func parseVariant(cat string, add map[string]any) Variant {
 		sort.Strings(b)
 		v.Bonus = bonusOf(strings.Join(b, ","))
 	}
+	if list, ok := add["attributes"].([]any); ok {
+		if s, ok := parseModule(list); ok {
+			v.Bonus = bonusOf(s)
+		}
+	}
 	return v
 }
 
 func (v Variant) bonusCount() int {
-	if v.Bonus == 0 {
+	if v.Bonus == 0 || v.Bonus.concept() != 0 {
 		return 0
 	}
 	return strings.Count(v.Bonus.String(), ",") + 1

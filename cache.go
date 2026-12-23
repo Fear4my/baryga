@@ -56,7 +56,6 @@ type cachedItem struct {
 	Cheapest         int64
 	Farm             farmPrice
 	Crate            casePrice
-	Need             []demand
 
 	Lots                 []cachedLot
 	Deals, Sharps, Picks []Deal
@@ -155,7 +154,7 @@ func (a *App) saveCache() {
 	for _, x := range all {
 		s := x.s
 		c := cachedItem{Covered: s.covered, DeepCov: s.deepCov, HistAt: s.histAt, DeepAt: s.deepAt, Scanned: s.scanned, PerDay: s.perDay,
-			Total: s.total, Found: x.n, Cheapest: s.cheapest, Farm: s.farm, Crate: s.crate, Need: s.need}
+			Total: s.total, Found: x.n, Cheapest: s.cheapest, Farm: s.farm, Crate: s.crate}
 		at := map[Variant]uint16{}
 		c.Sales, c.Deep = packSales(&c, s.sales, at), packSales(&c, s.deep, at)
 		if time.Since(s.scanned) < dealLife {
@@ -163,25 +162,7 @@ func (a *App) saveCache() {
 		}
 		f.Items[x.id] = c
 	}
-	tmp := path + ".tmp"
-	w, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		logf("память не сохранилась: %v", err)
-		return
-	}
-	z, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
-	err = gob.NewEncoder(z).Encode(f)
-	if e := z.Close(); err == nil {
-		err = e
-	}
-	if e := w.Close(); err == nil {
-		err = e
-	}
-	if err == nil {
-		err = os.Rename(tmp, path)
-	}
-	if err != nil {
-		os.Remove(tmp)
+	if err := writeGob(path, f); err != nil {
 		logf("память не сохранилась: %v", err)
 	}
 }
@@ -218,6 +199,10 @@ func (a *App) loadCache() {
 		kinds := make([]Variant, len(c.Kinds))
 		for i, k := range c.Kinds {
 			kinds[i] = Variant{Q: k.Q, P: k.P, Bonus: bonusOf(k.Bonus)}
+			if id == moduleID && k.Bonus == "" {
+				// До версии 1.22 все модули были на одно лицо, и цены у них перемешаны.
+				c.Deals, c.Sales, c.HistAt = nil, nil, time.Time{}
+			}
 			if k.Q < 0 && catOf(id) == "art" {
 				// Раньше Барыч не знал, что это артефакт. Без качества значит обычный.
 				kinds[i].Q, c.Deals, c.Picks = 0, nil, nil
@@ -225,7 +210,7 @@ func (a *App) loadCache() {
 		}
 		s.sales, s.covered, s.histAt, s.perDay = c.unpack(c.Sales, kinds), c.Covered, c.HistAt, c.PerDay
 		s.deep, s.deepAt, s.deepCov = c.unpack(c.Deep, kinds), c.DeepAt, c.DeepCov
-		s.cheapest, s.farm, s.crate, s.need, s.lucky = c.Cheapest, c.Farm, c.Crate, c.Need, c.Found > 0
+		s.cheapest, s.farm, s.crate, s.lucky = c.Cheapest, c.Farm, c.Crate, c.Found > 0
 		if !c.Scanned.IsZero() {
 			s.scanned, s.total = c.Scanned, c.Total
 		}
@@ -245,13 +230,17 @@ func (a *App) loadCache() {
 		// До версии 1.21 одни и те же продажи записывались по нескольку раз.
 		s.sales, _ = firstOnly(s.sales)
 		if deep, cut := firstOnly(s.deep); cut {
-			s.deep, s.deepAt, s.deepCov, s.need, s.picks = deep, time.Time{}, 0, nil, nil
+			s.deep, s.deepAt, s.deepCov, s.picks = deep, time.Time{}, 0, nil
 		}
 		if len(s.deals) > 0 { // правила с тех пор могли стать строже
 			good := findDeals(id, s.lots, s.sales, a.opts(s, c.Scanned), a.cfg.Fee)
 			s.deals = slices.DeleteFunc(s.deals, func(d Deal) bool {
 				return !slices.ContainsFunc(good, func(g Deal) bool { return g.Key == d.Key })
 			})
+		}
+		if len(s.picks) > 0 {
+			worn := wornRanks(s.long())
+			s.picks = slices.DeleteFunc(s.picks, func(d Deal) bool { return !worn[int16(d.Q)] })
 		}
 		n++
 	}
@@ -261,8 +250,26 @@ func (a *App) loadCache() {
 // keepCache сохраняет узнанное раз в несколько минут: программу могут закрыть
 // без предупреждения.
 func (a *App) keepCache() {
-	for d := 20 * time.Second; ; d = 2 * time.Minute {
+	for i, d := 0, 20*time.Second; ; i, d = i+1, 2*time.Minute {
 		time.Sleep(d)
 		a.saveCache()
+		if i%5 == 1 { // история цен большая, а меняется медленно
+			a.savePrices()
+		}
+	}
+}
+
+// saveAll записывает всё перед выходом.
+func (a *App) saveAll() {
+	a.saveCache()
+	a.savePrices()
+}
+
+func (a *App) savePrices() {
+	a.mu.Lock()
+	r := a.prices
+	a.mu.Unlock()
+	if r != nil {
+		r.save()
 	}
 }

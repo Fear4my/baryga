@@ -29,6 +29,8 @@ type demoMarket struct {
 	rnd *rand.Rand
 	m   map[string]*demoItem
 	ids []string
+
+	onSales func(id string, offset, total int, sales []Sale)
 }
 
 func (d *demoMarket) Demo() bool         { return true }
@@ -40,7 +42,7 @@ func newDemo(seed int64) *demoMarket {
 	perm := d.rnd.Perm(len(items))
 	for _, i := range perm {
 		it := items[i]
-		if quota[it.Cat] == 0 || it.Icon == "" {
+		if quota[it.Cat] == 0 || it.Icon == "" || it.Odd != 0 {
 			continue
 		}
 		quota[it.Cat]--
@@ -233,5 +235,9 @@ func (d *demoMarket) History(ctx context.Context, id string, offset int) ([]Sale
 		return nil, 0, nil
 	}
 	end := min(offset+pageSize, len(x.sales))
-	return append([]Sale(nil), x.sales[offset:end]...), len(x.sales), nil
+	out := append([]Sale(nil), x.sales[offset:end]...)
+	if d.onSales != nil {
+		d.onSales(id, offset, len(x.sales), out)
+	}
+	return out, len(x.sales), nil
 }

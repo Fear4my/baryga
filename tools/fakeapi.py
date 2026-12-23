@@ -8,6 +8,7 @@
 /sell?i=0    продать лот номер 0 из списка MINE, это «мои лоты»; с &gone=1 просто снять его, без продажи
 /bid?i=0&p=9 поставить на него ставку
 /base        отсчитать сроки «моих лотов» от этой секунды
+Слово long после порта: у предметов из LONG история за 420 дней, чтобы смотреть графики по месяцам
 Слово deaf после порта: 50 секунд раздавать всем последнюю страницу, какую бы ни просили, как настоящий аукцион
 """
 import json,random,sys,time,hashlib
@@ -22,6 +23,15 @@ MINE=[[RE,50000,50,hms(44,31,34),{}],[RE,50000,50,hms(44,31,40),{}],[RE,50000,50
 MINE+=[[RE,50000,50,hms(44,31,52),{}],[RE,50000,50,hms(44,32,5),{}],[HE,119999,1,hms(44,36,0),{'qlt':1,'bonus_properties':['a']}],[BI,77000,1,hms(7,0,3),{'qlt':0}]] #BINT
 BASE=[START]; SOLD=[]; BID={}; SHELF={}
 UNIT={RE:900,HE:115000,BI:600000}
+LONG={'g35n':(1900000,25),'dmjdn':(4000000,60),'1r91r':(48000,700)} if 'long' in sys.argv else {} # цена и продаж в день
+RUN={'g35n':['2026-06-03'],'dmjdn':['2026-06-03','2026-12-02']} # когда лежал в кейсе: тогда он дешёвый, потом дорожает
+def season(item,t):
+    k=1.5
+    for a in RUN.get(item,[]):
+        d=(t-datetime.fromisoformat(a+'T00:00:00+00:00').timestamp())/86400
+        if 0<=d<91: k=1.5-.75*min(d/12,1)
+        elif 91<=d: k=min(.75+.75*(d-91)/60,1.5)
+    return k
 class H(BaseHTTPRequestHandler):
     protocol_version='HTTP/1.1'; keep=''
     def log_message(s,*a): pass
@@ -57,6 +67,24 @@ class H(BaseHTTPRequestHandler):
                 return s.out(200,{'total':len(L),'lots':L[off:off+lim]})
             P=[{'amount':m[2],'price':m[1],'time':iso(t),'additional':m[4]} for m,t in SOLD if m[0]==item]+[{'amount':n,'price':int(un*n*r.uniform(.95,1.05)),'time':iso(START-60-i*1800),'additional':add} for i in range(90)]
             return s.out(200,{'total':len(P),'prices':P[off:off+lim]})
+        if item=='1pyq': # модули: общий номер, а имя складывается из трёх слов
+            off=int(q['offset'][0]); lim=int(q['limit'][0]); T={'sledgehammer':60000,'marksman':90000,'wiggle_aff':20000}
+            def mod():
+                w=r.choice(list(T)); g=r.choice([0,0,0,1,2,3]); a=[{'definitionId':r.choice(['horizontal_recoil_pre','recoil_pre','ergonomics_pre']),'statsRandom':.5},{'definitionId':r.choice(['wiggle_suf','aim_switch_time_suf']),'type':1},{'definitionId':w,'type':2}]; r.shuffle(a)
+                return T[w]*(1+g*4),{'qlt':g,'attributes':a}
+            M=[mod() for _ in range(320)]
+            if what=='lots':
+                L=sorted([{'itemId':item,'amount':1,'startPrice':1,'currentPrice':None,'buyoutPrice':int(p*(.6 if i%19==0 else r.uniform(1,1.5))),'startTime':iso(START-7200),'endTime':iso(START+r.randint(9000,170000)),'additional':a} for i,(p,a) in enumerate(M[:120])],key=lambda x:x['buyoutPrice'])
+                return s.out(200,{'total':len(L),'lots':L[off:off+lim]})
+            P=[{'amount':1,'price':int(p*r.uniform(.95,1.05)),'time':iso(START-60-i*400),'additional':a} for i,(p,a) in enumerate(M)]
+            return s.out(200,{'total':len(P),'prices':P[off:off+lim]})
+        if item in LONG:
+            un,per=LONG[item]; off=int(q['offset'][0]); lim=int(q['limit'][0]); now=time.time(); total=int((now-START+420*86400)*per/86400)
+            if what=='lots': return s.out(200,{'total':9,'lots':[{'itemId':item,'amount':1,'startPrice':1,'currentPrice':None,'buyoutPrice':int(un*season(item,now)*(1+i/30)),'startTime':iso(now-7200),'endTime':iso(now+9000*(i+2)),'additional':{}} for i in range(9)]})
+            P=[]
+            for i in range(off,min(off+lim,total)):
+                t=START-420*86400+(total-i)*86400/per; P.append({'amount':1,'price':int(un*season(item,t)*random.Random(total-i).uniform(.92,1.1)),'time':iso(t),'additional':{}})
+            return s.out(200,{'total':total,'prices':P})
         far=item in FARM; art=item in ARTS
         if (far or art) and k<.3: k=.5
         if k<.1: return s.out(404,{'title':'Not found'})

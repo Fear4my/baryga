@@ -528,6 +528,9 @@ func (t *textFont) readRow(img *image.RGBA, names []pdaName, x0, top, k float64)
 	} else if s := t.knownSpelling(p, ox+pdaNameX*k, oy+pdaNameY*k); s != "" {
 		// Такой вещи в базе ещё нет, поэтому запоминаем, как она выглядит.
 		l.IDs = []string{newID + s}
+		if moduleOf(s) {
+			l.IDs = []string{moduleID}
+		}
 		l.Pic = rowPicture(img, x0, top, k)
 	} else {
 		return l, false

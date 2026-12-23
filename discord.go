@@ -49,8 +49,7 @@ func money(n int64) string {
 	return b.String() + "\u00a0₽"
 }
 
-func fullName(id string, v Variant, amount int) string {
-	name := nameOf(id)
+func fullName(name string, v Variant, amount int) string {
 	if l := v.label(); l != "" {
 		name += ", " + l
 	}
@@ -75,7 +74,7 @@ func dealEmbed(d Deal) card {
 	if d.Amount > 1 {
 		sell += "\nпо " + money(d.SellUnit) + " за штуку"
 	}
-	name := fullName(d.ID, Variant{Q: int16(d.Q), P: int16(d.P)}, d.Amount)
+	name := fullName(d.title(), Variant{Q: int16(d.Q), P: int16(d.P)}, d.Amount)
 	if d.Fat {
 		name = "Жирный лот: " + name
 	}
