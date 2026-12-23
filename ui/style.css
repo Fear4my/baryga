@@ -230,6 +230,8 @@ section{margin-top:30px}
 section>h2{margin-bottom:8px}
 .ledger{display:flex;gap:12px 44px;flex-wrap:wrap;margin:10px 0 4px}
 .ledger div{line-height:1.2}
+.mail .ledger{align-items:flex-end;margin:0 0 10px}.mail p{margin-bottom:8px}.mail .ledger b{color:var(--cash)}
+h2 .more{font:600 16px/1 Sofia,sans-serif;letter-spacing:0;margin-left:10px}
 .ledger b{display:block;font:800 34px/1.1 var(--tight);white-space:nowrap}
 .itemhead{display:flex;gap:16px;align-items:center;margin-bottom:16px;flex-wrap:wrap}
 .itemhead .slot{width:76px;height:76px}.itemhead .slot img{width:68px;height:68px}
@@ -276,12 +278,12 @@ section>h2{margin-bottom:8px}
 #toast.bad{background:#ffe1d8;color:#6e1c0b}
 
 /* вкладок восемь, поэтому на экране поуже они сначала сжимаются, а потом уходят на вторую строку */
-@media(max-width:1250px){
+@media(max-width:1380px){
   .top{gap:14px;padding-left:16px;padding-right:16px}
   .brand span{display:none}
   nav button{padding:8px 10px}
 }
-@media(max-width:1170px){
+@media(max-width:1200px){
   .top{flex-wrap:wrap;gap:6px 10px;padding:8px 16px 16px}
   nav{order:3;flex:1 0 100%;overflow-x:auto}
   .cash{margin-left:auto}

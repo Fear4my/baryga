@@ -486,6 +486,19 @@ func TestScouts(t *testing.T) {
 		}
 	}
 
+	// Своё сторожа проверяют раз в минуту, сколько бы другой работы ни накопилось.
+	for i, id := range a.order {
+		*a.st[id] = itemState{id: id, scanned: now.Add(-10 * time.Hour), histAt: now, total: 5, perDay: 30, lucky: i%2 == 0}
+	}
+	a.st[dear].scanned = now.Add(-2 * time.Minute)
+	if s, _ := a.next(watcher | helper); s == nil || s.id != dear {
+		t.Error("сторож не проверил своё в срок")
+	}
+	a.st[dear].busy, a.st[dear].scanned = false, now.Add(-20*time.Second)
+	if s, _ := a.next(watcher | helper); s == nil || s.id == dear {
+		t.Error("своё проверяем чаще, чем надо")
+	}
+
 	// Каждые две минуты проверяем только то, что человек увидит на странице.
 	s := &itemState{id: "x", histAt: now, scanned: now, perDay: 30, deals: []Deal{{Profit: 100, Percent: 2}}}
 	if d := a.interval(s, false, 0); d != 4*time.Minute {

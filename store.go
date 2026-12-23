@@ -63,6 +63,8 @@ type Purchase struct {
 	Gone   int64 `json:"gone"`   // когда заметили, что пропал
 	Auto   bool  `json:"auto"`   // продажу Барыч увидел сам
 	Cashed bool  `json:"cashed"` // деньги за неё прибавлены к балансу
+	Mail   int64 `json:"mail"`   // столько за неё лежит на почте в игре, пока не заберут
+	Unsure int64 `json:"unsure"` // лот за эту цену пропал, а купили его или нет, непонятно
 
 	Pic string `json:"pic,omitempty"` // картинка с экрана, если вещи ещё нет в базе
 }
@@ -104,6 +106,25 @@ func (w *Wallet) invested() (s int64) {
 	return
 }
 
+// mail считает, сколько денег за проданное ждёт на почте.
+func (w *Wallet) mail() (s int64) {
+	for _, p := range w.Purchases {
+		s += p.Mail
+	}
+	return
+}
+
+// total это всё, что есть у человека: карман, почта и вложенное в товар.
+func (w *Wallet) total() int64 {
+	s := w.Balance + w.invested()
+	for _, p := range w.Purchases {
+		if !p.Cashed { // иначе эти деньги уже видны в кармане
+			s += p.Mail
+		}
+	}
+	return s
+}
+
 func (w *Wallet) earned() (s int64) {
 	for _, p := range w.Purchases {
 		if p.SoldAt != 0 && !p.NoCost { // не знаем, за сколько куплено, значит не знаем и прибыль
@@ -118,7 +139,7 @@ func (w *Wallet) mark() {
 	if !w.Known {
 		return
 	}
-	w.Capital = append(w.Capital, Point{time.Now().UnixMilli(), w.Balance + w.invested()})
+	w.Capital = append(w.Capital, Point{time.Now().UnixMilli(), w.total()})
 	if len(w.Capital) > 2000 {
 		w.Capital = w.Capital[len(w.Capital)-2000:]
 	}

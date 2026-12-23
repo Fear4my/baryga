@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"embed"
@@ -14,6 +15,7 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -83,6 +85,8 @@ type walletView struct {
 	Balance  int64     `json:"balance"`
 	Invested int64     `json:"invested"`
 	Earned   int64     `json:"earned"`
+	Mail     int64     `json:"mail"`  // ждёт на почте
+	Total    int64     `json:"total"` // карман, почта и товар вместе
 	Hold     []holding `json:"hold"`
 	Sold     []holding `json:"sold"`
 	Capital  []Point   `json:"capital"`
@@ -221,15 +225,13 @@ func (a *App) view() stateView {
 		v.Sharps = v.Sharps[:200]
 	}
 
-	wv := walletView{Known: w.Known, Seen: w.Seen, Balance: w.Balance, Invested: w.invested(), Earned: w.earned(),
+	wv := walletView{Known: w.Known, Seen: w.Seen, Balance: w.Balance, Invested: w.invested(), Earned: w.earned(), Mail: w.mail(), Total: w.total(),
 		Hold: []holding{}, Sold: []holding{}, Capital: append([]Point{}, w.Capital...)}
 	for i := len(w.Purchases) - 1; i >= 0; i-- {
 		p := w.Purchases[i]
 		h := holding{Purchase: p}
 		if p.SoldAt != 0 {
-			if len(wv.Sold) < 100 {
-				wv.Sold = append(wv.Sold, h)
-			}
+			wv.Sold = append(wv.Sold, h)
 			continue
 		}
 		h.NowUnit = p.Target / int64(max(p.Amount, 1))
@@ -245,6 +247,8 @@ func (a *App) view() stateView {
 		}
 		wv.Hold = append(wv.Hold, h)
 	}
+	slices.SortStableFunc(wv.Sold, func(a, b holding) int { return cmp.Compare(b.SoldAt, a.SoldAt) })
+	wv.Sold = wv.Sold[:min(len(wv.Sold), 100)]
 	v.Wallet = wv
 
 	for _, f := range a.cfg.Favs {
@@ -633,6 +637,8 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		err = a.setCost(in.N, in.Price)
 	case "unlist":
 		err = a.takeDown(in.N)
+	case "mail":
+		err = a.takeMail()
 	case "unsell":
 		err = a.unsell(in.N)
 	case "goal":

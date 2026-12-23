@@ -508,7 +508,9 @@ func (w *Wallet) stock(l myLot) *Purchase {
 	return &w.Purchases[len(w.Purchases)-1]
 }
 
-func (p *Purchase) unlist() { p.List, p.ListAt, p.Ends, p.Live, p.Gone, p.Exact = 0, 0, 0, 0, 0, false }
+func (p *Purchase) unlist() {
+	p.List, p.ListAt, p.Ends, p.Live, p.Gone, p.Exact, p.Unsure = 0, 0, 0, 0, 0, false, 0
+}
 
 // saleOf ищет в истории продажу именно этого лота.
 func (a *App) saleOf(p *Purchase, sales []Sale) (out Sale, ok bool) {
@@ -530,16 +532,13 @@ func (a *App) saleOf(p *Purchase, sales []Sale) (out Sale, ok bool) {
 	return
 }
 
-// soldOut отмечает, что твой лот купили.
+// soldOut отмечает, что твой лот купили. Деньги приходят на почту, а в карман
+// попадут, когда их оттуда заберут.
 func (a *App) soldOut(p *Purchase, at int64) {
 	w := a.wallet()
 	p.Sold, p.SoldAt, p.Fee, p.Auto = p.List, at, a.cfg.Fee, true
 	p.Net = netOf(p.Sold, a.cfg.Fee)
-	// Если баланс после продажи уже видели на экране, эти деньги в нём есть.
-	if w.Known && w.Seen < at {
-		w.Balance += p.Net
-		p.Cashed = true
-	}
+	p.Mail, p.Cashed = p.Net, false
 	got := p.Net
 	p.Net -= p.Extra
 	text, brief := "Забрали за "+money(p.Sold), "Забрали за "+short(p.Sold)
@@ -551,8 +550,52 @@ func (a *App) soldOut(p *Purchase, at int64) {
 	default:
 		text, brief = text+", чистыми +"+money(gain), brief+", чистыми +"+short(gain)
 	}
+	text += ". На почте сейчас " + money(w.mail())
 	w.mark()
 	a.tell(alert{N: p.N, ID: p.ID, Q: p.Q, P: p.P, Amount: p.Amount, Head: "Продано", Text: text, Short: brief})
+}
+
+// takeMail: человек забрал почту в игре, деньги теперь в кармане.
+func (a *App) takeMail() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	w := a.wallet()
+	for i := range w.Purchases {
+		p := &w.Purchases[i]
+		p.Unsure = 0
+		if p.Mail == 0 {
+			continue
+		}
+		if p.Cashed {
+			p.Cashed = false // их уже видели в кармане на экране, второй раз не прибавляем
+		} else if w.Known {
+			w.Balance += p.Mail
+			p.Cashed = true
+		}
+		p.Mail = 0
+	}
+	w.mark()
+	a.save()
+	a.bump()
+	return nil
+}
+
+// gotMail сравнивает деньги на экране с почтой. Прибавилось ровно столько, сколько
+// там лежало, значит, почту забрали. Прибавилось больше, значит, может быть, и забрали:
+// решит человек, но второй раз к карману эти деньги уже не пойдут.
+func (w *Wallet) gotMail(more int64) {
+	sum := w.mail()
+	if sum == 0 || more < sum {
+		return
+	}
+	for i := range w.Purchases {
+		if p := &w.Purchases[i]; p.Mail > 0 {
+			p.Cashed = more != sum
+			if !p.Cashed {
+				p.Mail = 0
+			}
+		}
+	}
 }
 
 // settle смотрит, что стало с выставленным. Говорит, стоит ли перечитать
@@ -588,10 +631,14 @@ func (a *App) settle(s *itemState, seen map[int64]Lot, lots []Lot, total int, no
 			again = true
 			continue
 		}
-		was := p.List
+		was, met := p.List, p.Exact
 		p.unlist()
 		changed = true
-		if ended {
+		// Вышло время, а продажи нет: вернулся. Пропал раньше или на аукционе его так
+		// и не видели: наверняка не знаем, так и говорим.
+		if !ended || !met {
+			p.Unsure = was
+		} else {
 			text, brief := "За "+money(was)+" не взяли", "За "+short(was)+" не взяли"
 			if u, ok := a.nowUnit(p, s, now); ok {
 				u *= int64(p.Amount)
@@ -668,10 +715,10 @@ func (a *App) unsell(n int64) error {
 		if p.N != n || p.SoldAt == 0 {
 			continue
 		}
-		if p.Cashed {
+		if p.Cashed && p.Mail == 0 {
 			w.Balance = max(w.Balance-p.Net-p.Extra, 0)
 		}
-		p.Sold, p.SoldAt, p.Net, p.Fee, p.Auto, p.Cashed = 0, 0, 0, 0, false, false
+		p.Sold, p.SoldAt, p.Net, p.Fee, p.Auto, p.Cashed, p.Mail = 0, 0, 0, 0, false, false, 0
 		p.unlist()
 		w.mark()
 		a.save()

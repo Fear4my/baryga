@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -172,7 +173,7 @@ func TestSeeLots(t *testing.T) {
 	}
 	scanNow(t, a, bird)
 	p := find(b)
-	if p.SoldAt == 0 || !p.Auto || p.Net != 533900 || w.Balance != 1533900 {
+	if p.SoldAt == 0 || !p.Auto || p.Net != 533900 || p.Mail != 533900 || w.mail() != 533900 || w.Balance != 1000000 {
 		t.Errorf("продажа %+v, баланс %d", p, w.Balance)
 	}
 	if al := a.alerts[len(a.alerts)-1]; al.Head != "Продано" || al.Short == "" {
@@ -215,6 +216,122 @@ func TestSeeLots(t *testing.T) {
 	if a.setCost(n, 0) != nil || a.setCost(99, 5) == nil {
 		t.Error("цена покупки")
 	}
+}
+
+// TestLotFate: продано, вернулось и «не пойму» нельзя путать между собой.
+func TestLotFate(t *testing.T) {
+	a, m := lotsApp(t)
+	re, plain, now := byName(t, "Реагенты"), Variant{Q: -1}, time.Now()
+	a.track(re)
+	w := a.wallet()
+	put := func(n, price int64, exact bool, ends, live time.Duration) Lot {
+		l := Lot{Buyout: price, Amount: 50, V: plain, End: stamp(now.Add(ends))}
+		w.Purchases = append(w.Purchases, Purchase{N: n, ID: re, Q: -1, Amount: 50, Buy: 10000, Bought: 1, List: price,
+			ListAt: now.Add(live - time.Hour).UnixMilli(), Live: now.Add(live).UnixMilli(), Ends: int64(l.End), Exact: exact})
+		return l
+	}
+	get := func(n int64) *Purchase { return &w.Purchases[n-1] }
+	// Барыч был выключен восемь часов. За это время первый лот купили, а после него
+	// таких же вещей продали ещё полторы тысячи.
+	put(1, 60000, true, 20*time.Hour, -8*time.Hour)
+	put(2, 61000, true, 20*time.Hour, -8*time.Hour)  // сняли сами
+	put(3, 62000, true, -2*time.Hour, -8*time.Hour)  // никто не взял
+	put(4, 63000, false, -2*time.Hour, -8*time.Hour) // на аукционе его так и не увидели
+	stay := put(5, 64000, true, 20*time.Hour, -8*time.Hour)
+	m.lots[re] = []Lot{stay}
+	for i := 0; i < 1500; i++ {
+		m.sales[re] = append(m.sales[re], Sale{Price: 50000, Amount: 50, V: plain, Time: stamp(now.Add(-time.Duration(i) * 15 * time.Second))})
+	}
+	sold := now.Add(-7 * time.Hour)
+	m.sales[re] = append(m.sales[re], Sale{Price: 60000, Amount: 50, V: plain, Time: stamp(sold)})
+	scanNow(t, a, re)
+	for i := range w.Purchases { // записи о продаже ждём несколько минут
+		if p := &w.Purchases[i]; p.Gone > 0 {
+			p.Gone -= int64(10 * time.Minute / time.Millisecond)
+		}
+	}
+	scanNow(t, a, re)
+
+	if p := get(1); p.SoldAt != sold.UnixMilli() || !p.Auto || p.Mail != 57000 {
+		t.Errorf("проданный без нас: %+v", p)
+	}
+	if p := get(2); p.SoldAt != 0 || p.List != 0 || p.Unsure != 61000 {
+		t.Errorf("пропал раньше срока: %+v", p)
+	}
+	if p := get(3); p.SoldAt != 0 || p.List != 0 || p.Unsure != 0 {
+		t.Errorf("вернулся: %+v", p)
+	}
+	if p := get(4); p.SoldAt != 0 || p.List != 0 || p.Unsure != 63000 {
+		t.Errorf("не видели ни разу: %+v", p)
+	}
+	if p := get(5); p.List != 64000 || p.Gone != 0 || time.Since(time.UnixMilli(p.Live)) > time.Minute {
+		t.Errorf("стоит: %+v", p)
+	}
+	heads := map[string]int{}
+	for _, al := range a.alerts {
+		heads[al.Head]++
+	}
+	if heads["Продано"] != 1 || heads["Лот вернулся"] != 1 || len(a.alerts) != 2 {
+		t.Error("сообщения", heads)
+	}
+	// Последняя продажа сверху, даже если купили вещь давным-давно.
+	w.Purchases = append(w.Purchases, Purchase{N: 6, ID: re, Q: -1, Amount: 1, Buy: 1, Sold: 5, SoldAt: now.Add(-30 * time.Hour).UnixMilli()})
+	if v := a.view().Wallet; len(v.Sold) != 2 || v.Sold[0].N != 1 || v.Mail != 57000 {
+		t.Errorf("проданное: %+v", v)
+	}
+	if a.takeMail() != nil || get(2).Unsure != 0 || get(4).Unsure != 0 {
+		t.Error("ответ принят, а вопрос остался")
+	}
+}
+
+// TestMail: деньги с продажи лежат на почте, пока их не заберут, и не считаются дважды.
+func TestMail(t *testing.T) {
+	a, _ := lotsApp(t)
+	w := a.wallet()
+	start := func() { // два лота купили: на почте 95 000 и 47 500
+		w.Known, w.Balance, w.Purchases, w.Capital = true, 1000000, nil, nil
+		for i, price := range []int64{100000, 50000} {
+			w.Purchases = append(w.Purchases, Purchase{N: int64(i + 1), ID: "x", Q: -1, Amount: 1, Buy: 40000, List: price, ListAt: 1})
+			a.soldOut(&w.Purchases[i], int64(1000+i))
+		}
+	}
+	check := func(what string, balance, mail, total int64) {
+		t.Helper()
+		if w.Balance != balance || w.mail() != mail || w.total() != total {
+			t.Errorf("%s: в кармане %d, на почте %d, всего %d", what, w.Balance, w.mail(), w.total())
+		}
+	}
+	start()
+	check("продали", 1000000, 142500, 1142500)
+	if al := a.alerts[len(a.alerts)-1]; !strings.Contains(al.Text, "На почте сейчас "+money(142500)) {
+		t.Error(al.Text)
+	}
+	a.takeMail()
+	check("забрал", 1142500, 0, 1142500)
+	a.takeMail()
+	check("нажал дважды", 1142500, 0, 1142500)
+	a.unsell(1)
+	check("не продал", 1047500, 0, 1087500)
+
+	start()
+	a.unsell(1)
+	check("не продал, пока на почте", 1000000, 47500, 1087500)
+
+	start()
+	a.seeMoney(1142500)
+	check("забрал, и это видно на экране", 1142500, 0, 1142500)
+
+	start()
+	a.seeMoney(900000)
+	check("потратил, а почту не трогал", 900000, 142500, 1042500)
+	a.takeMail()
+	check("и забрал", 1042500, 0, 1042500)
+
+	start()
+	a.seeMoney(1500000) // пришло больше, чем лежало на почте: могли забрать и её
+	check("пришло больше", 1500000, 142500, 1500000)
+	a.takeMail()
+	check("второй раз не прибавляем", 1500000, 0, 1500000)
 }
 
 // Аукцион может не ответить, а лот ещё не успеть появиться в списке. Тогда верим экрану.

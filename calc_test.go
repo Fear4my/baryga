@@ -245,6 +245,51 @@ func TestLimiter(t *testing.T) {
 	}
 }
 
+// TestDear: запрос о своём лоте не стоит в общей очереди, но и лимит не ломает.
+func TestDear(t *testing.T) {
+	l := &limiter{budget: 10, window: time.Hour, spare: 4, gap: time.Hour}
+	try := func(ctx context.Context) bool {
+		ctx, stop := context.WithTimeout(ctx, 20*time.Millisecond)
+		defer stop()
+		return l.wait(ctx) == nil
+	}
+	all, own, button := context.Background(), dear(context.Background()), urgent(context.Background())
+	if !try(all) || try(all) {
+		t.Fatal("обход должен идти ровно")
+	}
+	for i := 0; i < 7; i++ {
+		if !try(own) {
+			t.Fatal("свой лот ждёт в общей очереди", i)
+		}
+	}
+	if try(own) || !try(button) || !try(button) || try(button) {
+		t.Error("запас для кнопок съели свои лоты, или лимит превышен")
+	}
+
+	// В общей очереди идут по порядку: кто раньше встал, тот раньше и прошёл.
+	l = &limiter{budget: 1000, window: time.Hour, gap: 2 * time.Millisecond}
+	l.wait(all)
+	l.line = make(chan struct{}, 1)
+	l.line <- struct{}{} // первый в очереди пока занят
+	order := make(chan int, 20)
+	for i := 0; i < 20; i++ {
+		up := make(chan bool)
+		go func() { close(up); l.wait(all); order <- i }()
+		<-up
+		time.Sleep(5 * time.Millisecond) // чтобы встали именно в этом порядке
+	}
+	<-l.line
+	late := 0
+	for i := 0; i < 20; i++ {
+		if n := <-order; n > i+5 || n < i-5 {
+			late++
+		}
+	}
+	if late > 0 {
+		t.Error("обогнали очередь:", late)
+	}
+}
+
 func TestLimitsTold(t *testing.T) {
 	a := newApp(t.TempDir(), "")
 	m := newAPI("http://127.0.0.1:1", "RU", "1", "x", a.lim)

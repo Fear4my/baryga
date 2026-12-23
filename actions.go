@@ -167,6 +167,9 @@ func (a *App) seeMoney(v int64) bool {
 	if w.Known && v < w.Balance {
 		a.drops = append(a.drops, drop{w.Balance - v, time.Now()})
 	}
+	if w.Known {
+		w.gotMail(v - w.Balance)
+	}
 	w.Known, w.Balance = true, v
 	w.mark()
 	a.save()
@@ -285,6 +288,7 @@ func (a *App) sell(n, price int64) (string, error) {
 			p.Cashed = true
 		}
 		p.Net -= p.Extra // за заточку заплатил раньше, но прибыль считаем с ней
+		p.Unsure = 0
 		w.mark()
 		a.save()
 		a.bump()

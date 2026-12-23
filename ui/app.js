@@ -147,6 +147,7 @@ async function refresh() {
         const a = news[news.length - 1]; lastAlert = a.seq;
         toast(`${nameOf(a.id)}: ${a.head.toLowerCase()}. ${a.text}`, a.key ? () => { mode = 'flip'; sel = a.key; chosen = true; F.q = F.cat = ''; go('deals'); const r = main.querySelector('.row[aria-pressed=true]'); if (r) r.scrollIntoView({ block: 'center' }); } : null, false, true, 'Показать');
       }
+      document.title = S.wallet.mail ? `На почте ${short(S.wallet.mail)} · Барыч` : 'Барыч'; // видно и с соседней вкладки
       if (!document.hidden) paint();
     }
   } catch (e) {
@@ -191,9 +192,9 @@ function paint() {
   const lab = document.querySelector('.cash label');
   lab.textContent = seen ? 'Вижу в кармане' : 'В кармане';
   lab.title = seen ? 'Прочитано с экрана ' + when(S.wallet.seen) : '';
-  const n = S.wallet.hold.length;
-  $('#stockN').hidden = !n; $('#stockN').textContent = n;
-  $('#stockN').className = S.wallet.hold.some(p => p.told) ? 'hot' : '';
+  const n = S.wallet.hold.length, got = S.wallet.mail;
+  $('#stockN').hidden = !n && !got; $('#stockN').textContent = !got ? n : '+' + (got < 1e6 ? Math.max(1, Math.round(got / 1e3)) + 'к' : short(got)); // коротко, чтобы влез баланс
+  $('#stockN').className = got || S.wallet.hold.some(p => p.told) ? 'hot' : '';
   const c = $('#cashIn');
   if (document.activeElement !== c) { c.value = S.wallet.known ? rub(S.wallet.balance) : ''; $('#cashOk').hidden = true; }
   $('#soundB').textContent = S.config.sound ? 'Выключить звук' : 'Включить звук';
@@ -599,6 +600,21 @@ function lotState(p) {
   if (p.cheaper) return `<div class="down">Дешевле твоего: ${num(p.cheaper)}, самый дешёвый за ${rub(p.best * p.amount)}</div>`;
   return p.checked ? '<div class="sub">Дешевле никого нет</div>' : '';
 }
+// Почта: что продалось и сколько денег ждёт. Ради этого ответа и заходят в игру.
+let showLots = localStorage.showLots === '1';
+function mailHTML(w, lots) {
+  const got = w.sold.filter(p => p.mail), lost = w.hold.filter(p => p.unsure), last = w.sold.find(p => p.auto);
+  if (!got.length && !lost.length && !lots.length) return '';
+  const names = l => l.map(p => esc(nameOf(p.id))).join(', '), gone = lots.filter(p => p.gone), seen = lots.filter(p => p.exact && !p.gone);
+  const m = seen.length ? (S.now - Math.min(...seen.map(p => p.live))) / 6e4 : 0;
+  const ago = !seen.length ? '' : m < 2 ? 'Проверял только что.' : m < 60 ? `Проверял ${Math.round(m)} мин назад.` : `Проверял ${when(S.now - m * 6e4)}.`;
+  const say = got.length ? '' : `<p>${gone.length || lost.length ? '' : `<strong>${last ? 'Новых продаж нет' : 'Пока ничего не продалось'}.</strong> `}${ago}${last ? ` Последняя: ${esc(nameOf(last.id))} за ${rub(last.sold)}, ${when(last.soldAt)}.` : ''}</p>`;
+  const rows = got.map(p => `<tr data-n="${p.n}"><td><div class="who">${slot(p.id, p.q)}<div><span class="name">${esc(nameOf(p.id))}</span><div class="sub">${[subOf(p), 'продано ' + when(p.soldAt)].filter(Boolean).join(', ')}</div></div></div></td><td>${rub(p.sold)}</td><td><b>${rub(p.mail)}</b></td><td class="${p.noCost ? '' : p.net >= p.buy ? 'up' : 'down'}">${p.noCost ? '' : plus(p.net - p.buy)}</td><td class="acts"><button class="link" data-act="unsell">Не продал</button></td></tr>`).join('');
+  return `<section class="mail"><h2>Почта</h2><div class="ledger"><div>Сейчас на почте<b>${rub(w.mail)}</b></div>${got.length || lost.length ? `<button class="btn" data-act="mail">${got.length ? 'Забрал' : 'Понял'}</button>` : ''}</div>${say}
+    ${gone.length ? `<p class="hit">Только что ${plural(gone.length, 'пропал', 'пропали', 'пропали')} с аукциона, проверяю, купили ли: ${names(gone)}.</p>` : ''}
+    ${lost.length ? `<p>Не пойму, купили или нет: ${names(lost)}. Если сам не снимал, глянь в игре.</p>` : ''}
+    ${rows ? `<div class="wide-t"><table><thead><tr><th>Что продалось</th><th>Продал за</th><th>Пришло на почту</th><th>Чистыми</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}</section>`;
+}
 function stockHTML() {
   const w = S.wallet, eye = S.config.hasOverlay && S.config.overlay && S.config.readMoney && !S.demo;
   const who = (p, sub, more) => `<div class="who">${slot(p.id, p.q)}<div>${isNew(p.id) ? `<span class="name">${esc(nameOf(p.id))}</span>` : `<button class="name" data-act="open">${esc(nameOf(p.id))}</button>`}<div class="sub">${sub.filter(Boolean).join(', ')}</div>${more}</div></div>`;
@@ -622,9 +638,10 @@ function stockHTML() {
   const sold = w.sold.map(p => `<tr data-n="${p.n}"><td><div class="who">${slot(p.id, p.q)}<div><span class="name">${esc(nameOf(p.id))}</span><div class="sub">${[subOf(p), when(p.soldAt)].filter(Boolean).join(', ')}</div></div></div></td><td>${costHTML(p)}</td><td>${rub(p.sold)}</td><td>${rub(p.net)}</td><td class="${p.noCost ? '' : p.net >= p.buy ? 'up' : 'down'}">${p.noCost ? '' : plus(p.net - p.buy)}</td><td>${p.auto ? '<button class="link" data-act="unsell">Не продал</button>' : ''}</td></tr>`).join('');
   const how = `Открой в планшете «Мои лоты» и нажми ${esc(S.config.overlayKey)}: прочитаю их с экрана и добавлю сюда. Если страниц несколько, нажми на каждой.`;
   return `<h1>Покупки</h1><p class="lead">Нажимай «Купил» в сделках, а тут отмечай, за сколько продал. Баланс сойдётся сам, комиссию вычту.</p>
-    <div class="ledger">${w.known ? `<div>Всего у тебя<b>${rub(w.balance + w.invested)}</b></div>` : ''}<div>Лежит в товаре<b>${rub(w.invested)}</b></div>${lots.length ? `<div>Стоит на аукционе<b>${rub(lots.reduce((s, p) => s + p.list, 0))}</b></div>` : ''}<div>Заработано на перепродаже<b>${rub(w.earned)}</b></div></div>
+    <div class="ledger">${w.known ? `<div>Всего у тебя<b>${rub(w.total)}</b></div>` : ''}<div>Лежит в товаре<b>${rub(w.invested)}</b></div>${lots.length ? `<div>Стоит на аукционе<b>${rub(lots.reduce((s, p) => s + p.list, 0))}</b></div>` : ''}<div>Заработано на перепродаже<b>${rub(w.earned)}</b></div></div>
     ${S.blurry && S.badLots ? blurryHTML() : ''}
-    ${onsale ? `<section><h2>Стоит на аукционе</h2><p class="dim under">Проверяю раз в минуту. Купят, перебьют цену или лот вернётся, увидишь здесь.${lots.some(p => p.noCost) ? ' Впиши, за сколько купил, и я посчитаю прибыль. Если добыл сам, впиши 0.' : ''}${eye ? ' Выставил ещё? ' + how : ''}</p><div class="wide-t"><table><thead><tr><th>Предмет</th><th>Купил за</th><th>Стоит за</th><th>Сейчас берут за</th><th>Чистыми</th><th></th></tr></thead><tbody>${onsale}</tbody></table></div></section>` : eye ? `<section><h2>Уже есть лоты на аукционе?</h2><p class="under">${how} Дальше сам увижу, когда их купят.</p></section>` : ''}
+    ${mailHTML(w, lots)}
+    ${onsale ? `<section><h2>Стоит на аукционе: ${num(lots.length)} <button class="link more" data-act="lots" aria-expanded="${showLots}">${showLots ? 'Свернуть' : 'Показать'}</button></h2><p class="dim under">${showLots && lots.some(p => p.noCost) ? 'Впиши, за сколько купил, и я посчитаю прибыль. Если добыл сам, впиши 0. ' : ''}${eye ? 'Выставил ещё? ' + how + ' Без этого не узнаю, что лот твой.' : ''}</p><div class="wide-t"${showLots ? '' : ' hidden'}><table><thead><tr><th>Предмет</th><th>Купил за</th><th>Стоит за</th><th>Сейчас берут за</th><th>Чистыми</th><th></th></tr></thead><tbody>${onsale}</tbody></table></div></section>` : eye ? `<section><h2>Уже есть лоты на аукционе?</h2><p class="under">${how} Дальше сам увижу, когда их купят.</p></section>` : ''}
     <section><h2>Надо продать</h2>${hold ? '<p class="dim under">Эти вещи проверяю раз в минуту. Когда цена подскочит на 10%, скажу сам. Хочешь ждать другую цену, впиши её за весь лот.</p>' : ''}${hold ? `<div class="wide-t"><table><thead><tr><th>Предмет</th><th>Купил за</th><th>Выставляй за</th><th>Чистыми</th><th>Сообщить,<br>когда дойдёт до</th><th>За сколько продал</th><th></th></tr></thead><tbody>${hold}</tbody></table></div>` : '<p class="dim">Сейчас ничего не лежит.</p>'}</section>
     <section><h2>Купил сам, без подсказки?</h2><p class="dim under">Добавь вещь сюда, и я скажу, когда она подорожает.</p>${ownHTML()}</section>
     ${w.capital.length > 1 ? '<section><h2>Как растут деньги</h2><p class="dim">Баланс вместе с тем, что вложено в товар</p><div class="chart" id="cap"></div></section>' : ''}
@@ -872,6 +889,8 @@ document.addEventListener('click', e => {
     buy: () => act(async () => { t.disabled = true; try { const n = await post('buy', { key: d.key }); sel = null; await refresh(); toast(S.wallet.known ? 'Записал в покупки. В кармане ' + rub(S.wallet.balance) : 'Записал в покупки', () => act(async () => { await post('unbuy', { n: +n }); refresh(); })); } finally { t.disabled = false; } }),
     soldlot: () => act(async () => { const p = S.wallet.hold.find(h => h.n === +tr.dataset.n), gain = +await post('sell', { n: p.n, price: p.list }); t.blur(); await refresh(); paintPage(); toast(p.noCost ? 'Записал, продано за ' + rub(p.list) : gain >= 0 ? 'Красава, чистыми ' + plus(gain) : 'Записал, в этот раз ' + plus(gain)); }),
     unlist: () => act(async () => { await post('unlist', { n: +tr.dataset.n }); toast('Лот снят, вещь снова у тебя'); t.blur(); await refresh(); paintPage(); }),
+    mail: () => act(async () => { t.disabled = true; try { const sum = S.wallet.mail; await post('mail', {}); await refresh(); paintPage(); toast(sum ? `Почта пустая, ${rub(sum)} теперь в кармане` : 'Понял, больше не спрашиваю'); } finally { t.disabled = false; } }),
+    lots: () => { showLots = !showLots; localStorage.showLots = showLots ? '1' : ''; paintPage(); },
     unsell: () => act(async () => { await post('unsell', { n: +tr.dataset.n }); toast('Вернул вещь в покупки'); t.blur(); await refresh(); paintPage(); }),
     unbuy: () => act(async () => { await post('unbuy', { n: +tr.dataset.n }); toast('Покупка убрана, деньги снова в кармане'); t.blur(); await refresh(); paintPage(); }),
     open: () => { const p = tr.dataset.id ? S.favs.find(f => f.id === tr.dataset.id) : S.wallet.hold.find(h => h.n === +tr.dataset.n); openItem(p.id, p.q, p.p); },
