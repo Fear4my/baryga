@@ -172,6 +172,7 @@ type Config struct {
 	FatPercent  float64          `json:"fatPercent"` // от скольких процентов лот жирный
 	FatProfit   int64            `json:"fatProfit"`  // и от скольких рублей, 0 значит «под мой баланс»
 	FatSound    string           `json:"fatSound"`
+	Build       buildWish        `json:"build"`   // что просили во вкладке «Сборки»
 	SharpOn     bool             `json:"sharpOn"` // искать артефакты под заточку
 	SharpTo     int              `json:"sharpTo"`
 	SharpCost   int64            `json:"sharpCost"` // во сколько обходится заточка одного
@@ -278,6 +279,7 @@ func (c *Config) clamp() {
 	if c.SharpTo != 5 && c.SharpTo != 10 {
 		c.SharpTo = 15
 	}
+	c.Build.clamp()
 	c.SharpCost, c.FarmPercent = min(max(c.SharpCost, 0), 1e12), clampF(c.FarmPercent, 1, 500)
 	c.Farm = slices.DeleteFunc(c.Farm, func(id string) bool { return !slices.Contains(farmList, id) })
 	if !slices.Contains(fatSounds, c.FatSound) {

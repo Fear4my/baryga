@@ -223,8 +223,38 @@ td select.in{width:auto;text-align:left}
 .grid{margin:0 0 24px}
 .grid table{width:auto;min-width:min(100%,720px)}
 .grid td{padding:4px 2px}
-.grid .f{margin-top:10px}
 .grid p{margin-top:8px}
+#ipick{display:flex;flex-wrap:wrap;gap:18px 44px;margin:0 0 26px}
+#ipick:empty{display:none}
+.sl{flex:0 1 calc(var(--n)*122px);min-width:0}
+.sl>b{display:block;font-weight:600;margin-bottom:9px}
+.sl input{appearance:none;display:block;height:26px;background:none;cursor:pointer;width:calc(100% - 100%/var(--n) + 22px);margin:0 0 0 calc(50%/var(--n) - 11px)}
+.sl input::-webkit-slider-runnable-track{height:8px;border-radius:4px;background:var(--pick)}
+.sl input::-moz-range-track{height:8px;border-radius:4px;background:var(--pick)}
+.sl input::-webkit-slider-thumb{appearance:none;width:22px;height:22px;margin-top:-7px;border-radius:50%;background:var(--rk,var(--cash));border:3px solid var(--wall);box-shadow:0 0 0 2px var(--rk,var(--cash))}
+.sl input::-moz-range-thumb{box-sizing:border-box;width:22px;height:22px;border-radius:50%;background:var(--rk,var(--cash));border:3px solid var(--wall);box-shadow:0 0 0 2px var(--rk,var(--cash))}
+.sl input.rk-default{--rk:#aebbb4}
+.marks{display:grid;grid-template-columns:repeat(var(--n),1fr)}
+.marks button{padding:5px 0;text-align:center;border-radius:5px;color:var(--text);font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.marks button[class*=rk-]{color:color-mix(in srgb,var(--rk,#aebbb4) 78%,var(--text))}
+.marks button:hover{background:var(--deep)}
+.marks button.none{opacity:.55}
+.marks button[aria-pressed=true]{font-weight:700;opacity:1}
+.kind{margin:0 0 10px;max-width:90ch}
+.wish{display:grid;gap:16px;justify-items:start;margin-bottom:22px}
+.fields{display:flex;flex-wrap:wrap;gap:12px 18px}
+.fields label{display:grid;gap:5px;color:var(--dim);font-size:14.5px}
+.fields .in{color:var(--text);font-size:16px;width:270px;max-width:100%}
+.bonus{max-width:52ch;margin-top:2px}
+.builds{margin-top:16px}.builds td{vertical-align:middle}
+.after{margin-top:18px;max-width:90ch}
+.doses{margin-top:12px}
+.doses{display:grid;gap:9px;max-width:560px}
+.dose{display:grid;grid-template-columns:190px 1fr 110px;gap:14px;align-items:center}
+.dose span:last-child{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.dose i{height:8px;border-radius:4px;background:var(--pick);overflow:hidden}
+.dose u{display:block;height:100%;border-radius:4px;background:var(--dim)}
+.dose u.near{background:var(--cash)}
 .up{color:var(--cash);font-weight:600}.down{color:var(--bad);font-weight:600}
 section{margin-top:30px}
 section>h2{margin-bottom:8px}
@@ -284,7 +314,7 @@ h2 .more{font:600 16px/1 Sofia,sans-serif;letter-spacing:0;margin-left:10px}
 #toast.on{opacity:1;transform:translate(-50%,0);pointer-events:auto}
 #toast.bad{background:#ffe1d8;color:#6e1c0b}
 
-/* вкладок восемь, поэтому на экране поуже они сначала сжимаются, а потом уходят на вторую строку */
+/* вкладок десять, поэтому на экране поуже они сначала сжимаются, а потом уходят на вторую строку */
 @media(max-width:1380px){
   .top{gap:14px;padding-left:16px;padding-right:16px}
   .brand span{display:none}
@@ -309,6 +339,9 @@ h2 .more{font:600 16px/1 Sofia,sans-serif;letter-spacing:0;margin-left:10px}
   .two{grid-template-columns:1fr}
 }
 @media(max-width:680px){
+  .marks button{font:600 16px/1.3 var(--tight)}
+  .dose{grid-template-columns:118px 1fr 92px;gap:10px;font-size:15px}
+  .fields,.fields label{width:100%}.fields .in{width:100%}
   .top{padding:8px 12px 16px}
   .brand img{width:30px;height:30px}
   .cash input{width:150px;font-size:26px}

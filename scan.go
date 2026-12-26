@@ -121,12 +121,14 @@ type App struct {
 	gains      []drop // то же, но пришло: по этому видно, что почту забрали
 	up         updater
 	lotsMu     sync.Mutex
-	lotShift   time.Duration   // насколько часы компьютера расходятся с аукционом
-	over       overlayer       // окошко поверх игры, nil если его нет
-	page       func()          // открывает страницу: вкладкой или отдельным окном
-	inWindow   bool            // отдельное окно попросили при запуске
-	windows    int             // сколько отдельных окон сейчас на связи
-	worth      *worthView      // что обвели на экране, чтобы узнать цену
+	lotShift   time.Duration // насколько часы компьютера расходятся с аукционом
+	over       overlayer     // окошко поверх игры, nil если его нет
+	page       func()        // открывает страницу: вкладкой или отдельным окном
+	inWindow   bool          // отдельное окно попросили при запуске
+	windows    int           // сколько отдельных окон сейчас на связи
+	worth      *worthView    // что обвели на экране, чтобы узнать цену
+	build      *buildView    // последняя подобранная сборка
+	shelves    map[string]rack
 	prices     *archive        // цены по дням за много месяцев
 	patches    []patchNote     // патчноуты, от новых к старым
 	patched    map[string]bool // что в них меняли: историю этих вещей читаем, даже если сделки по ним выключены
@@ -140,7 +142,7 @@ type App struct {
 func newApp(dir, apiURL string) *App {
 	a := &App{dir: dir, apiURL: apiURL, cfg: loadConfig(dir + "/config.json"), hidden: map[string]bool{},
 		notified: map[string]time.Time{}, alerted: map[string]int64{}, subs: map[chan struct{}]bool{},
-		lim: &limiter{budget: 190, window: time.Minute, spare: 10, gap: 325 * time.Millisecond}, itemTTL: map[string]*itemPage{}, lastSub: time.Now(), quit: make(chan string, 1)}
+		lim: &limiter{budget: 190, window: time.Minute, spare: 10, gap: 325 * time.Millisecond}, itemTTL: map[string]*itemPage{}, shelves: map[string]rack{}, lastSub: time.Now(), quit: make(chan string, 1)}
 	a.lotShift = time.Duration(a.cfg.Shift) * time.Millisecond
 	return a
 }
@@ -187,7 +189,8 @@ func (a *App) restart() {
 		a.cancel()
 	}
 	a.gen++
-	a.drops, a.gains = nil, nil // в другом регионе и деньги другие
+	a.shelves, a.build = map[string]rack{}, nil // другой аукцион, другие лоты
+	a.drops, a.gains = nil, nil                 // в другом регионе и деньги другие
 	if a.cfg.ClientID != "" && a.cfg.Secret != "" {
 		m := newAPI(a.apiURL, a.cfg.Region, a.cfg.ClientID, a.cfg.Secret, a.lim)
 		a.market = m

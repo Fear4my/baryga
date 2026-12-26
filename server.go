@@ -55,6 +55,7 @@ type stateView struct {
 	Stash   []farmPrice    `json:"stash"`
 	Cases   []caseView     `json:"cases"`
 	ArtLots []Deal         `json:"artLots"` // «Ликвид»: выгодные лоты на артефакты из списка
+	Build   *buildView     `json:"build"`   // подобранная сборка
 	NoCase  []string       `json:"noCase"`  // вещи из кейсов, которых нет в базе предметов
 	Wallet  walletView     `json:"wallet"`
 	Favs    []favView      `json:"favs"`
@@ -121,7 +122,7 @@ func (a *App) view() stateView {
 	w := a.wallet()
 	v := stateView{App: appVersion, Version: a.version, Demo: a.market.Demo(), NetErr: a.netErr, HookErr: a.hookErr,
 		LastID: a.lastID, LastAt: a.lastAt.UnixMilli(), Fresh: a.fresh, Fats: a.fats, FatP: a.fatProfit(), MinP: a.minProfit(),
-		Spend: a.spendable(), Now: now.UnixMilli(), Update: a.up.view(), Window: a.windows > 0, Worth: a.worthNow(), Limits: a.lim.view(now), Deals: []Deal{}, Small: []Deal{}, Sharps: []Deal{}, FarmUp: a.farmNews(now), FarmAll: a.farmPrices(farmList), Stash: a.farmPrices(stashList), Cases: a.caseViews(now), ArtLots: []Deal{}, NoCase: append([]string{}, caseMissing...), Favs: []favView{}, Alerts: append([]alert{}, a.alerts...), Blurry: a.blurryAt, BadLots: a.blurryLots}
+		Spend: a.spendable(), Now: now.UnixMilli(), Update: a.up.view(), Window: a.windows > 0, Worth: a.worthNow(), Build: a.buildNow(), Limits: a.lim.view(now), Deals: []Deal{}, Small: []Deal{}, Sharps: []Deal{}, FarmUp: a.farmNews(now), FarmAll: a.farmPrices(farmList), Stash: a.farmPrices(stashList), Cases: a.caseViews(now), ArtLots: []Deal{}, NoCase: append([]string{}, caseMissing...), Favs: []favView{}, Alerts: append([]alert{}, a.alerts...), Blurry: a.blurryAt, BadLots: a.blurryLots}
 	switch {
 	case errors.Is(a.fatal, errKey):
 		v.Problem = "key"
@@ -240,7 +241,7 @@ func (a *App) view() stateView {
 		"hasWebhook": c.Webhook != "", "discordOn": c.DiscordOn, "minPercent": c.MinPercent, "artPercent": c.ArtPercent, "liquid": len(liquid), "minProfit": c.MinProfit,
 		"auto": c.Auto, "either": c.Either, "fee": c.Fee, "reserve": c.Reserve, "days": c.Days, "minSales": c.MinSales,
 		"off": append([]string{}, c.Off...), "gearRanks": append([]string{}, c.GearRanks...), "artRanks": append([]string{}, c.ArtRanks...), "banned": append([]string{}, c.Banned...), "paint": c.Paint, "sound": c.Sound, "fatOn": c.FatOn, "fatPercent": c.FatPercent, "fatProfit": c.FatProfit, "fatSound": c.FatSound, "paused": c.Paused, "background": c.Background, "copy": c.Copy,
-		"appWindow": c.AppWindow || a.inWindow, "hasWindow": hasWindow(), "hasOverlay": a.over != nil, "sharpOn": c.SharpOn, "sharpTo": c.SharpTo, "sharpCost": c.SharpCost, "farmOn": c.FarmOn, "farm": append([]string{}, c.Farm...), "farmList": farmList, "stashOn": c.StashOn, "stashList": stashList, "farmPercent": c.FarmPercent, "overlay": c.Overlay, "overlayKey": c.OverlayKey, "overlayZoom": c.OverlayZoom, "overlayMoved": c.OverlayMoved, "overlayKeys": overlayKeys, "pickKey": pickKey(c.OverlayKey), "readMoney": c.ReadMoney, "lotsKnown": c.LotsAt[2] > 0, "overlayErr": ""}
+		"appWindow": c.AppWindow || a.inWindow, "hasWindow": hasWindow(), "hasOverlay": a.over != nil, "sharpOn": c.SharpOn, "sharpTo": c.SharpTo, "sharpCost": c.SharpCost, "build": c.Build, "farmOn": c.FarmOn, "farm": append([]string{}, c.Farm...), "farmList": farmList, "stashOn": c.StashOn, "stashList": stashList, "farmPercent": c.FarmPercent, "overlay": c.Overlay, "overlayKey": c.OverlayKey, "overlayZoom": c.OverlayZoom, "overlayMoved": c.OverlayMoved, "overlayKeys": overlayKeys, "pickKey": pickKey(c.OverlayKey), "readMoney": c.ReadMoney, "lotsKnown": c.LotsAt[2] > 0, "overlayErr": ""}
 	if a.over != nil {
 		v.Config["overlayErr"] = a.over.problem()
 	}
@@ -700,6 +701,8 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		err = a.setCost(in.N, in.Price)
 	case "unlist":
 		err = a.takeDown(in.N)
+	case "build":
+		err = a.makeBuild()
 	case "mail":
 		err = a.takeMail()
 	case "unsell":

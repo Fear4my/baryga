@@ -433,8 +433,9 @@ func (a *apiMarket) Lots(ctx context.Context, item string, offset int) ([]Lot, i
 		if l.Bid <= l.Start {
 			l.Bid = 0 // похоже, это ещё не ставка, а начальная цена
 		}
+		v := parseVariant(catOf(item), l.Add)
 		out = append(out, Lot{Amount: int32(l.Amount), Buyout: l.Buyout, Bid: l.Bid, From: stamp(l.From), End: stamp(l.End),
-			V: parseVariant(catOf(item), l.Add), Blocked: blocked})
+			V: v, Pct: studied(v, l.Add), Blocked: blocked})
 	}
 	return out, r.Total, nil
 }

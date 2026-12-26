@@ -120,7 +120,8 @@ type Lot struct {
 	End     Stamp
 	V       Variant
 	Amount  int32
-	Blocked bool // перепродать нельзя
+	Pct     int16 // сколько процентов у изученного артефакта, в десятых; 0, если не изучен
+	Blocked bool  // перепродать нельзя
 }
 
 func (l Lot) Unit() float64 { return float64(l.Buyout) / float64(l.Amount) }

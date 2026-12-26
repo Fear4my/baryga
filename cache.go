@@ -38,6 +38,7 @@ type cachedLot struct {
 	V      uint16
 	N      int32
 	Off    bool
+	S      int16 // проценты изученного артефакта, в десятых
 }
 
 type cachedKind struct {
@@ -96,7 +97,7 @@ func packLots(c *cachedItem, lots []Lot, at map[Variant]uint16) []cachedLot {
 	var out []cachedLot
 	for _, l := range lots[:min(len(lots), lotsKept)] {
 		if i, ok := c.kindOf(l.V, at); ok {
-			out = append(out, cachedLot{l.Buyout, int64(l.End), int64(l.From), i, l.Amount, l.Blocked})
+			out = append(out, cachedLot{l.Buyout, int64(l.End), int64(l.From), i, l.Amount, l.Blocked, l.Pct})
 		}
 	}
 	return out
@@ -220,7 +221,7 @@ func (a *App) loadCache() {
 		if time.Since(c.Scanned) < dealLife {
 			for _, l := range c.Lots {
 				if int(l.V) < len(kinds) {
-					s.lots = append(s.lots, Lot{Buyout: l.P, From: Stamp(l.From), End: Stamp(l.End), V: kinds[l.V], Amount: l.N, Blocked: l.Off})
+					s.lots = append(s.lots, Lot{Buyout: l.P, From: Stamp(l.From), End: Stamp(l.End), V: kinds[l.V], Amount: l.N, Blocked: l.Off, Pct: l.S})
 				}
 			}
 			s.deals, s.sharps, s.picks = c.Deals, c.Sharps, c.Picks

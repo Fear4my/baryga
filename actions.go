@@ -78,7 +78,7 @@ func (a *App) setConfig(set map[string]json.RawMessage) error {
 	c := *a.cfg
 	fields := map[string]any{"minPercent": &c.MinPercent, "artPercent": &c.ArtPercent, "minProfit": &c.MinProfit, "auto": &c.Auto, "either": &c.Either,
 		"fee": &c.Fee, "reserve": &c.Reserve, "days": &c.Days, "minSales": &c.MinSales, "off": &c.Off, "gearRanks": &c.GearRanks, "artRanks": &c.ArtRanks,
-		"paint": &c.Paint, "sound": &c.Sound, "fatOn": &c.FatOn, "fatPercent": &c.FatPercent, "fatProfit": &c.FatProfit, "fatSound": &c.FatSound, "paused": &c.Paused, "background": &c.Background, "appWindow": &c.AppWindow, "copy": &c.Copy, "sharpOn": &c.SharpOn, "sharpTo": &c.SharpTo, "sharpCost": &c.SharpCost, "farmOn": &c.FarmOn, "farm": &c.Farm, "stashOn": &c.StashOn, "farmPercent": &c.FarmPercent, "overlay": &c.Overlay, "overlayKey": &c.OverlayKey, "overlayZoom": &c.OverlayZoom, "overlayMoved": &c.OverlayMoved, "readMoney": &c.ReadMoney, "discordOn": &c.DiscordOn}
+		"paint": &c.Paint, "sound": &c.Sound, "fatOn": &c.FatOn, "fatPercent": &c.FatPercent, "fatProfit": &c.FatProfit, "fatSound": &c.FatSound, "paused": &c.Paused, "background": &c.Background, "appWindow": &c.AppWindow, "copy": &c.Copy, "sharpOn": &c.SharpOn, "sharpTo": &c.SharpTo, "sharpCost": &c.SharpCost, "build": &c.Build, "farmOn": &c.FarmOn, "farm": &c.Farm, "stashOn": &c.StashOn, "farmPercent": &c.FarmPercent, "overlay": &c.Overlay, "overlayKey": &c.OverlayKey, "overlayZoom": &c.OverlayZoom, "overlayMoved": &c.OverlayMoved, "readMoney": &c.ReadMoney, "discordOn": &c.DiscordOn}
 	for k, raw := range set {
 		p, ok := fields[k]
 		if !ok || json.Unmarshal(raw, p) != nil {

@@ -143,7 +143,11 @@ func (d *demoMarket) newLot(x *demoItem, now time.Time, cheap bool) Lot {
 	}
 	u := x.base * k * mul
 	life := time.Duration(1+d.rnd.Intn(47)) * time.Hour
-	return Lot{Amount: amt, Buyout: roundPrice(u * float64(amt)), End: stamp(now.Add(life + time.Duration(d.rnd.Intn(3600))*time.Second)), V: v}
+	l := Lot{Amount: amt, Buyout: roundPrice(u * float64(amt)), End: stamp(now.Add(life + time.Duration(d.rnd.Intn(3600))*time.Second)), V: v}
+	if x.art && l.End%3 != 0 { // остальные ещё не изучены
+		l.Pct = int16(tierLow(int(v.Q))*10) + int16(l.End/1000%151)
+	}
+	return l
 }
 
 func (d *demoMarket) sale(x *demoItem, t time.Time, drift float64) Sale {
