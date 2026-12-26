@@ -144,12 +144,15 @@ func TestLiquid(t *testing.T) {
 	}
 	a := newApp(t.TempDir(), "")
 	pick := func(id string, q int) bool { return a.goodPick(&itemState{id: id}, Deal{Q: q, Percent: 50}) }
-	const bracelet, burdock, rose, atom = "kqgy", "9nml", "gyv6", "wg53"
+	const bracelet, burdock, rose, atom, shard = "kqgy", "9nml", "gyv6", "wg53", "5rwq"
 	if pick(bracelet, 0) || !pick(bracelet, 1) || pick(burdock, 5) || pick(rose, 3) || !pick(rose, 4) {
 		t.Error("обычные и репях не нужны никому, а роза нужна от исключительной")
 	}
 	if pick(atom, 0) || !pick(atom, 1) || !pick(atom, 4) {
 		t.Error("атом нужен, но только не серый")
+	}
+	if nameOf(shard) != "Осколок" || pick(shard, 0) || !pick(shard, 1) {
+		t.Error("осколок нужен, но тоже не серый")
 	}
 	if a.goodPick(&itemState{id: bracelet}, Deal{Q: 1, Percent: a.cfg.ArtPercent - 1}) {
 		t.Error("прибыль меньше порога")

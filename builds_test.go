@@ -144,7 +144,7 @@ func TestBuildRules(t *testing.T) {
 	for _, goal := range []string{goalSpeed, goalFat, goalCombo} {
 		last := 0.0
 		for _, budget := range []int64{600000, 2000000, 6000000} {
-			a := bestBuild(goal, "", 0, bags[:12], parts, budget, 1000000)
+			a := bestBuild(&buildWish{Goal: goal}, bags[:12], parts, budget, 1000000)
 			if a.set == nil {
 				t.Fatalf("%s за %d: сборки нет", goal, budget)
 			}
@@ -173,12 +173,16 @@ func TestBuildRules(t *testing.T) {
 // artStall это прилавок, где лоты отдают страницами, как на настоящем аукционе.
 type artStall struct {
 	mu    sync.Mutex
+	hold  chan struct{} // пока открыт, аукцион молчит
 	lots  map[string][]Lot
 	asked map[string]int
 	down  bool
 }
 
 func (c *artStall) Lots(_ context.Context, id string, off int) ([]Lot, int, error) {
+	if c.hold != nil {
+		<-c.hold
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.asked[id]++; c.down {
@@ -238,9 +242,9 @@ func TestBuildLots(t *testing.T) {
 	w.Purchases = []Purchase{{N: 1, ID: eye, Q: 4, P: 15, Amount: 1, List: 700000, ListAt: now.Add(-time.Hour).UnixMilli(), Ends: int64(mine.End)}}
 	for id := range stats.Art {
 		a.track(id)
-		a.st[id].scanned = now
+		a.st[id].scanned = now.Add(-90 * time.Second) // больше минуты назад, значит, выбранное надо перепроверить
 	}
-	a.st[swirl].lots = m.lots[swirl][:200]
+	a.st[swirl].lots, a.st[swirl].total = m.lots[swirl][:200], len(m.lots[swirl])
 	a.st[eye].lots = m.lots[eye][:4]
 	a.st[hole].lots = []Lot{lot(4, 15, 50000)} // обход его видел, но лот уже купили
 	for i := range 6 {
@@ -415,7 +419,7 @@ func TestBuildLevels(t *testing.T) {
 		budget int64
 		least  int
 	}{{50000000, 15}, {6000000, 15}, {2200000, 10}, {700000, 5}, {190000, 0}, {130000, 0}} {
-		s := levelBuild(goalSpeed, "", 0, bags, parts, x.budget, 100000)
+		s := levelBuild(&buildWish{Goal: goalSpeed}, bags, parts, x.budget, 100000)
 		if s.set == nil {
 			t.Fatalf("за %d ничего не нашёл", x.budget)
 		}
@@ -428,5 +432,293 @@ func TestBuildLevels(t *testing.T) {
 		if low != x.least || s.holes() > 1 {
 			t.Errorf("за %d самая слабая заточка +%d, а ждал +%d, пустых мест %d", x.budget, low, x.least, s.holes())
 		}
+	}
+}
+
+// По кнопке читаем все артефакты, а обход остального аукциона в это время стоит.
+func TestBuildHunt(t *testing.T) {
+	now := time.Now()
+	swirl, eye, spiral := artByName(t, "Вихрь"), artByName(t, "Змеиный глаз"), artByName(t, "Спираль")
+	m := &artStall{lots: map[string][]Lot{}, asked: map[string]int{}, hold: make(chan struct{})}
+	lot := func(q, p int16, price int64) Lot {
+		return Lot{Buyout: price, Amount: 1, End: stamp(now.Add(20 * time.Hour)), V: Variant{Q: q, P: p}, Pct: int16(tierLow(int(q))*10) + 70}
+	}
+	for id := range stats.Art {
+		m.lots[id] = []Lot{lot(3, 15, 100000)}
+	}
+	a := newApp(t.TempDir(), "")
+	a.market, a.cfg.Overlay = m, false
+	a.st = map[string]*itemState{}
+	for _, it := range items {
+		a.order = append(a.order, it.ID)
+		a.st[it.ID] = &itemState{id: it.ID}
+	}
+	other := a.order[slices.IndexFunc(a.order, func(id string) bool { return catOf(id) != "art" })]
+	a.cfg.Favs = []Fav{{ID: other}}
+	a.rush = true
+	a.st[swirl].scanned, a.st[swirl].lots, a.st[swirl].total = now.Add(-90*time.Second), m.lots[swirl], 1 // обход был тут недавно
+	a.st[spiral].scanned, a.st[spiral].lots, a.st[spiral].total = now, m.lots[spiral], 900
+	a.st[eye].never = true
+	a.cfg.Build = buildWish{Goal: goalSpeed, Budget: 5000000, Bag: slices.Sorted(maps.Keys(stats.Bag))[0]}
+	if s, _ := a.next(scout); s == nil {
+		t.Fatal("обход стоит без причины")
+	} else {
+		s.busy = false
+	}
+	if err := a.makeBuild(); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for range 5 {
+		if s, dig := a.next(scout); s != nil {
+			got[s.id] = !dig
+		}
+	}
+	if len(got) != 1 || !got[other] {
+		t.Errorf("пока ищем артефакты, проверять надо только своё: %v", got)
+	}
+	if !a.rush {
+		t.Error("осмотрено ещё не всё")
+	}
+	for end := now.Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		a.mu.Lock()
+		v := a.buildNow()
+		a.mu.Unlock()
+		if v.Of > 0 {
+			want := -2 // Вихрь видели недавно, а Змеиный глаз не продаётся
+			for id := range stats.Art {
+				if v.Wish.takes(id) {
+					want++
+				}
+			}
+			if v.Of != want {
+				t.Errorf("читаем %d артефактов, а надо %d", v.Of, want)
+			}
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("поиск артефактов не начался")
+		}
+	}
+	close(m.hold)
+	v := (*buildView)(nil)
+	for end := now.Add(60 * time.Second); v == nil || v.Look; time.Sleep(20 * time.Millisecond) {
+		a.mu.Lock()
+		v = a.buildNow()
+		a.mu.Unlock()
+		if time.Now().After(end) {
+			t.Fatal("подбор не закончился")
+		}
+	}
+	if v.Err != "" || len(v.Sets) == 0 {
+		t.Fatalf("сборки нет: %q", v.Err)
+	}
+	if m.asked[spiral] == 0 || m.asked[eye]+m.asked[raisinID]+m.asked[gumID] != 0 {
+		t.Errorf("прочитал не то: %v", m.asked)
+	}
+	used := false
+	for _, it := range v.Sets[0].Items {
+		used = used || it.ID == swirl
+		if !v.Wish.takes(it.ID) {
+			t.Errorf("%s в сборках не носят", nameOf(it.ID))
+		}
+	}
+	if used && m.asked[swirl] == 0 {
+		t.Error("Вихрь взял в сборку, а не купили ли его, не проверил")
+	}
+	if s, _ := a.next(scout); s == nil {
+		t.Error("сборка готова, а обход всё ещё стоит")
+	}
+
+	// Своего контейнера нет: ищем и его.
+	bag := a.cfg.Build.Bag
+	m.mu.Lock()
+	m.lots[bag] = []Lot{{Buyout: 50000, Amount: 1, End: stamp(now.Add(20 * time.Hour))}}
+	m.mu.Unlock()
+	a.mu.Lock()
+	a.cfg.Build.Bag = ""
+	a.mu.Unlock()
+	if v = waitBuild(t, a); v.Err != "" || len(v.Sets) == 0 || v.Sets[0].Bag != bag || !v.Sets[0].BagLot {
+		t.Errorf("контейнер на аукционе есть, а сборки с ним нет: %q", v.Err)
+	}
+}
+
+// В сборку идёт только то, что люди носят: изюм по просьбе, а бубльгум никогда.
+func TestBuildWorn(t *testing.T) {
+	for id, name := range map[string]string{raisinID: "Изюм", gumID: "Бубльгум"} {
+		if it := itemByID[id]; it == nil || it.Name != name {
+			t.Fatalf("у «%s» другой номер", name)
+		}
+	}
+	for _, c := range []struct {
+		goal     string
+		ask, has bool
+	}{{goalSpeed, false, false}, {goalSpeed, true, true}, {goalCombo, false, false}, {goalCombo, true, true}, {goalFat, true, false}} {
+		w := buildWish{Goal: c.goal, Raisin: c.ask}
+		if w.takes(raisinID) != c.has {
+			t.Errorf("%+v: с изюмом ошибка", c)
+		}
+		for id, own := range stats.Art {
+			if w.takes(id) && own["speed_modifier"] < 0 {
+				t.Errorf("%s: %s отнимает скорость, такое не носят", c.goal, nameOf(id))
+			}
+		}
+		if w.takes(gumID) || !w.takes(artByName(t, "Осколок")) || w.takes(artByName(t, "Репях")) || !w.takes(artByName(t, "Черная дыра")) || !w.takes(artByName(t, "Змеиный глаз")) {
+			t.Errorf("%+v: берёт не то", c)
+		}
+		// То, что ставят ради скорости, в жир не идёт.
+		for _, name := range []string{"Вихрь", "Спираль", "Гелий", "Браслет", "Нервяк", "Ледяной ежик", "Всполох"} {
+			if w.takes(artByName(t, name)) != (c.goal != goalFat) {
+				t.Errorf("%s: ошибка с «%s»", c.goal, name)
+			}
+		}
+	}
+}
+
+// Жирная сборка, которая не лечится, бесполезна. Первый подбор складывал «Комбо» из
+// трёх змеиных глаз, а у них эффективность лечения ниже нуля.
+func TestBuildHeals(t *testing.T) {
+	if x := healing(10.01, 53.6, 0); math.Abs(x-2.5) > .01 {
+		t.Errorf("лечение в секунду %.2f", x)
+	}
+	if x := healing(0, 50, .4); math.Abs(x-1.1) > .01 {
+		t.Errorf("периодическое лечение с эффективностью %.2f", x)
+	}
+	base, b := dress(bagStats{}, "", 0), dress(bagStats{N: 6, Eff: 97, Prot: 60}, "", 0)
+	worth := func(names ...string) float64 {
+		var sum [dims]float64
+		for _, name := range names {
+			p := part{id: artByName(t, name), q: 4, level: 15, pct: 1520}
+			p.extra = stats.Extra[p.id]
+			p.fill()
+			p.pack(b.eff)
+			for d := range sum {
+				sum[d] += p.sum[d]
+			}
+		}
+		return worthOf(goalCombo, &base, &b, &sum)
+	}
+	dry := worth("Морозец", "Ледяной ежик", "Юла", "Змеиный глаз", "Змеиный глаз", "Змеиный глаз")
+	if good := worth("Атом", "Змеиный глаз", "Солнце", "Гантель", "Гелий", "Опал"); good < dry*1.3 {
+		t.Errorf("сборка с лечением %.1f, а без него %.1f", good, dry)
+	}
+	var parts []part
+	for _, id := range slices.Sorted(maps.Keys(stats.Art)) {
+		if w := (buildWish{Goal: goalCombo}); !w.takes(id) {
+			continue
+		}
+		for i := range 4 {
+			p := part{id: id, q: 4, p: 15, level: 15, pct: 1460 + 30*i, price: 100000, lot: true, n: len(parts), extra: stats.Extra[id]}
+			p.fill()
+			parts = append(parts, p)
+		}
+	}
+	for _, goal := range []string{goalSpeed, goalCombo, goalFat} {
+		z := newPuzzle(goal, base, b, parts, 1000000)
+		set, _ := z.solve(1, 400000)
+		s := z.count(set).sum
+		if h := healing(s[dRegen], s[dEff], s[dMend]); h < 1 || s[dEff] < 10 {
+			t.Errorf("%s: лечит %.2f в секунду, эффективность %.1f", goal, h, s[dEff])
+		}
+		if goal != goalSpeed && (s[dVit] < 4 || s[dBullet] < 25 || s[dRegen] < 1) {
+			t.Errorf("%s: живучесть %.1f, пулестойкость %.1f, регенерация %.1f", goal, s[dVit], s[dBullet], s[dRegen])
+		}
+		// Комбо это жир и чуть-чуть скорости, а не половина на половину.
+		if w := s[dWalk]; goal == goalSpeed && w < 10 || goal == goalCombo && (w < 2.5 || w > 9) {
+			t.Errorf("%s: скорость %.1f", goal, w)
+		}
+	}
+}
+
+// Лечение брони, аптечек и точные силы дополнительных свойств. Лечат сами Зивка (так
+// зовут ZIVCAS M2-C), мастерская Зивка и АО-6, у остальных смотрим, что ничего лишнего.
+func TestBuildKits(t *testing.T) {
+	for id, mend := range map[string]float64{"m03w7": 3, "g43rp": 3, "ok3q0": 0} {
+		b := dress(bagStats{}, id, 15)
+		if b.s[dMend] != mend || b.s[dBullet] < 200 {
+			t.Errorf("%s: периодическое лечение %v, пулестойкость %v", nameOf(id), b.s[dMend], b.s[dBullet])
+		}
+	}
+	if len(stats.Kit) < 6 {
+		t.Fatalf("аптечек всего %d", len(stats.Kit))
+	}
+	for id, k := range stats.Kit {
+		if itemByID[id] == nil || k.Mend < 1 || k.Mend > 20 || k.Time < 3 {
+			t.Errorf("странная аптечка %s: %+v", nameOf(id), k)
+		}
+	}
+	// С «ТОПОТом» и без всего остального лечит ровно 10% в секунду.
+	stomp := stats.Kit[stompID]
+	if x := healing(stomp.Regen, 0, stomp.Mend); nameOf(stompID) != "«ТОПОТ»" || math.Abs(x-10) > .01 {
+		t.Errorf("%s лечит %.2f", nameOf(stompID), x)
+	}
+	for id, want := range map[string]float64{"w4jo": 1.8, "q10k": 1.8, "51l0": 1.4} {
+		if v, sure := extraBase(id, "regeneration_bonus"); v != want || !sure {
+			t.Errorf("%s: регенерация %v", nameOf(id), v)
+		}
+	}
+	for id, by := range told {
+		for key, v := range by {
+			if !slices.Contains(stats.Extra[id], key) || !helps(key, v) {
+				t.Errorf("%s: свойства %s у него нет", nameOf(id), key)
+			}
+		}
+	}
+	w := buildWish{Goal: goalFat, Kit: "нет такой"}
+	if w.clamp(); w.Kit != "" {
+		t.Error("неизвестная аптечка осталась")
+	}
+	// Эффективность нужна и под обычной бронёй, и под Зивкой, которая лечит сама.
+	gain := func(armor string) float64 {
+		base, b := dress(bagStats{}, armor, 15), dress(bagStats{N: 6, Eff: 100, Prot: 78.5}, armor, 15)
+		var low, high [dims]float64
+		low[dVit], low[dBullet], low[dRegen], low[dEff] = 10, 50, 4, 20
+		high = low
+		high[dEff] = 60
+		return worthOf(goalFat, &base, &b, &high) / worthOf(goalFat, &base, &b, &low)
+	}
+	if ziv, plain := gain("m03w7"), gain(""); ziv < 1.15 || plain < 1.15 {
+		t.Errorf("эффективность 60 вместо 20: под Зивкой лучше в %.2f, без брони в %.2f", ziv, plain)
+	}
+}
+
+// Формулы: полезное умножаем на проценты, заточку и контейнер, а приведённое
+// здоровье это (100 + пулестойкость) на живучесть.
+func TestBuildNumbers(t *testing.T) {
+	p := part{id: artByName(t, "Браслет"), q: 2, p: 15, level: 15, pct: 1300}
+	p.fill()
+	p.pack(1.05)
+	if x := p.sum[dRun]; math.Abs(x-1.6*1.3*1.3*1.05) > .01 {
+		t.Errorf("бег от браслета %.3f", x)
+	}
+	// На странице написано, откуда взялась скорость: в сумме должно выйти всё.
+	const mover = "ok3q0" // «Альбатрос-Перехватчик», он сам даёт 4%
+	p = part{id: p.id, q: 2, p: 15, level: 15, pct: 1300, price: 1, lot: true}
+	p.fill()
+	a := levelBuild(&buildWish{Goal: goalSpeed, Armor: mover, Up: 15}, []bagOffer{{id: "o335"}}, []part{p}, 100, 1000) // «КЗС-2У» гасит почти всё
+	if s := a.show(buildWish{Armor: mover, Melee: 7}); math.Abs(100+7+s.WalkBody+s.WalkBag+s.WalkArt-s.Walk) > .001 || s.WalkBody != 4 || s.WalkArt < 1.5 {
+		t.Errorf("скорость %.2f, от брони %.2f, от контейнера %.2f, от артефактов %.2f", s.Walk, s.WalkBody, s.WalkBag, s.WalkArt)
+	}
+	if x := hp(303.03, .89); math.Abs(x-406.6) > .1 {
+		t.Errorf("приведённое здоровье %.2f", x)
+	}
+}
+
+// Поиск артефактов обгоняет обход, но свои лоты и кнопки пропускает вперёд.
+func TestHuntQueue(t *testing.T) {
+	l := &limiter{budget: 20, window: time.Hour, spare: 8}
+	take := func(ctx context.Context) (n int) {
+		for {
+			ctx, stop := context.WithTimeout(ctx, 20*time.Millisecond)
+			err := l.wait(ctx)
+			if stop(); err != nil {
+				return
+			}
+			n++
+		}
+	}
+	all := context.Background()
+	if a, b, c, d := take(all), take(hunting(urgent(all))), take(dear(all)), take(urgent(all)); a != 12 || b != 2 || c != 2 || d != 4 {
+		t.Errorf("обход %d, артефакты %d, свои лоты %d, кнопки %d", a, b, c, d)
 	}
 }

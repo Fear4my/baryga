@@ -254,7 +254,15 @@ td select.in{width:auto;text-align:left}
 .dose span:last-child{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .dose i{height:8px;border-radius:4px;background:var(--pick);overflow:hidden}
 .dose u{display:block;height:100%;border-radius:4px;background:var(--dim)}
+.hunt{max-width:560px}
+.hunt .dose{grid-template-columns:1fr auto}
 .dose u.near{background:var(--cash)}
+.kits{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 14px}
+.kits button{display:inline-flex;align-items:center;gap:7px;min-height:38px;padding:4px 13px;border-radius:5px;background:var(--deep);color:var(--dim)}
+.kits button:has(img){padding-left:7px}
+.kits button:hover{color:var(--text)}
+.kits button[aria-pressed=true]{background:var(--pick);color:var(--text);font-weight:600}
+.kits img{width:28px;height:28px;object-fit:contain}
 .up{color:var(--cash);font-weight:600}.down{color:var(--bad);font-weight:600}
 section{margin-top:30px}
 section>h2{margin-bottom:8px}

@@ -43,10 +43,19 @@ type armorStats struct {
 	Up  []float64          `json:"up"` // сколько пулестойкости добавляет заточка +0, +5, +10, +15
 }
 
+// kitStats это аптечка: пока она действует, лечит и добавляет регенерации.
+type kitStats struct {
+	Mend  float64 `json:"mend"` // процентов здоровья в секунду
+	Regen float64 `json:"regen"`
+	Now   float64 `json:"now"`  // столько лечит сразу
+	Time  int     `json:"time"` // секунд
+}
+
 var stats = func() (s struct {
 	Art   map[string]map[string]float64 `json:"art"`
 	Bag   map[string]bagStats           `json:"bag"`
 	Armor map[string]armorStats         `json:"armor"`
+	Kit   map[string]kitStats           `json:"kit"`
 	Names map[string][2]string          `json:"names"`
 	Extra map[string][]string           `json:"extra"` // какие свойства открываются на +5, +10 и +15
 }) {
@@ -61,6 +70,9 @@ const (
 	dRun  // то, что добавляется к ходьбе, когда бежишь
 	dVit
 	dBullet
+	dRegen // регенерация
+	dEff   // эффективность лечения
+	dMend  // периодическое лечение
 	dRad
 	dTherm
 	dBio
@@ -70,6 +82,7 @@ const (
 )
 
 var statKeys = [dims]string{"speed_modifier", "sprint_speed_modifier", "health_bonus", "bullet_dmg_factor",
+	"regeneration_bonus", "heal_efficiency", "artefakt_heal",
 	"radiation_accumulation", "thermal_accumulation", "biological_accumulation", "psycho_accumulation", "frost_accumulation"}
 
 const (
@@ -162,11 +175,29 @@ var usual = func() map[string]float64 {
 	return out
 }()
 
+// told это силы дополнительных свойств, которые разработчики сами назвали в
+// патчноутах 2026 года: 14 января, 3 июня и 2 сентября. Там же видно, что правило
+// про треть в extraBase верное.
+var told = map[string]map[string]float64{
+	"w4jo": {"regeneration_bonus": 1.8},  // Черная дыра
+	"q10k": {"regeneration_bonus": 1.8},  // Звено
+	"51l0": {"regeneration_bonus": 1.4},  // Харя
+	"gyq5": {"heal_efficiency": 6.1},     // Спираль
+	"y5yw": {"speed_modifier": .75},      // Гантель
+	"kq4v": {"speed_modifier": 1.15},     // Темная калина
+	"j3p6": {"artefakt_heal": .2},        // Смольник
+	"qoq6": {"bleeding_protection": 3.9}, // Солнце
+	"rn1z": {"stopping_protection": 6.5}, // Опал
+}
+
 // extraBase это сила дополнительного свойства до процентов и заточки. Если оно
 // повторяет основное, то это треть основного, округлённая вверх: у Гелия основная
 // скорость 1,1, дополнительная 0,4. Если такого у артефакта не было, точного числа
 // не знаем и берём примерно, sure тогда false.
 func extraBase(id, key string) (v float64, sure bool) {
+	if v = told[id][key]; v != 0 {
+		return v, true
+	}
 	if v = stats.Art[id][key]; v != 0 && helps(key, v) {
 		if v /= 3; isSick(key) {
 			return v, true
@@ -230,10 +261,11 @@ type body struct {
 	eff   float64
 	prot  float64
 	slots int
+	kit   kitStats // с какой аптечкой ходит
 }
 
 func dress(bag bagStats, armor string, up int) body {
-	b := body{eff: bag.Eff / 100, prot: bag.Prot / 100, slots: bag.N}
+	b := body{eff: bag.Eff / 100, prot: bag.Prot / 100, slots: bag.N, kit: stats.Kit[stompID]}
 	add := func(own map[string]float64) {
 		for d, key := range statKeys {
 			b.s[d] += own[key]
@@ -268,21 +300,69 @@ const (
 	goalCombo = "combo"
 )
 
+// healing это сколько процентов здоровья в секунду возвращается само: полпроцента у
+// всех, ещё 0,2 за единицу регенерации и периодическое лечение, которое усиливает
+// эффективность.
+func healing(regen, eff, mend float64) float64 { return .5 + .2*regen + mend*(1+eff/100) }
+
+// share это насколько хватает того, чего в сборке x: при x = half уже половина, а
+// дальше каждая добавка даёт всё меньше. Поэтому сборка берёт всего понемногу, а не
+// что-то одно.
+func share(x, half float64) float64 {
+	if x < 0 {
+		return x / half
+	}
+	return x / (x + half)
+}
+
+const (
+	stompID = "1r216" // аптечка «ТОПОТ», самая сильная. На неё считаем, если свою не выбрали
+	bleed   = 30.0    // на столько режет эффективность первое же кровотечение, а его вешает почти любая пуля
+)
+
+// fights это сколько процентов в секунду лечит под огнём с нажатой аптечкой, когда уже
+// идёт кровь. Регенерация, пока по тебе попадают, в пять раз слабее, а периодическое
+// лечение работает как всегда: так написали сами разработчики.
+func fights(s *[dims]float64, kit *kitStats) float64 {
+	return .1 + .04*(s[dRegen]+kit.Regen) + (s[dMend]+kit.Mend)*max(1+(s[dEff]-bleed)/100, 0)
+}
+
+// revives это насколько сборка умеет лечиться, от 0 до 1. Люди смотрят, сколько лечит
+// с аптечкой: тут решает эффективность, она усиливает и аптечку, и лечение брони. А без
+// аптечки выручают регенерация и периодическое лечение. Нужно и то и другое, поэтому
+// перемножаем: много одного не заменит другого. И хоть немного самой регенерации должно
+// быть, даже если лечит что-то ещё: без неё сборку не носят.
+func revives(base, b *body, sum *[dims]float64) float64 {
+	s := b.s
+	for d := range dRad {
+		s[d] += sum[d]
+	}
+	calm := healing(s[dRegen], s[dEff], s[dMend]) - .5
+	return max(.2+.8*share(fights(&s, &b.kit)-.9*fights(&base.s, &b.kit), 5), .05) * max(.5+.5*share(calm, 1), .05) * (.8 + .2*share(max(s[dRegen], 0), 3))
+}
+
 // worthOf это насколько сборка хороша для своей цели. Скорость это прежде всего
-// ходьба: ради неё и собирают, чтобы трудно было попасть. Бег важен меньше.
+// ходьба: ради неё и собирают, чтобы трудно было попасть. Бег важен меньше. Жир это
+// сколько пуль выдержишь, и желательно за счёт и живучести, и пулестойкости. Комбо это
+// живучесть, лечение и чуть-чуть скорости: первые проценты решают, дальше важнее
+// остальное. Лечение нужно всем, без него жирный тает так же, только дольше, но
+// быстрому меньше, чем тому, кто стоит под пулями.
 func worthOf(goal string, base, b *body, sum *[dims]float64) float64 {
 	speed := b.s[dWalk] + sum[dWalk] + .25*(b.s[dRun]+sum[dRun])
-	fat := hp(b.s[dBullet]+sum[dBullet], b.s[dVit]+sum[dVit])/hp(base.s[dBullet], base.s[dVit])*100 - 100
+	vit, bullet := b.s[dVit]+sum[dVit], b.s[dBullet]+sum[dBullet]
+	fat := hp(bullet, vit)/hp(base.s[dBullet], base.s[dVit])*100 - 100
+	heal, alive, armor := revives(base, b, sum), vit-base.s[dVit], share(bullet-base.s[dBullet], 40)
 	switch goal {
 	case goalSpeed:
-		return speed + .02*fat
+		return max(speed, 0)*math.Pow(heal, .35) + min(speed, 0) + .02*fat
 	case goalFat:
-		return fat + .02*speed
+		fat += 20*share(alive, 10) + 10*armor
+		return max(fat, 0)*heal + min(fat, 0)
 	}
-	if speed <= 0 || fat <= 0 {
+	if fat += 40*share(alive, 25) + 8*armor; speed <= 0 || fat <= 0 {
 		return min(speed, fat, 0) + .02*max(speed, fat)
 	}
-	return math.Sqrt(speed*fat) + .01*(speed+fat)
+	return fat*heal*share(speed, 6) + .02*(speed+fat)
 }
 
 // puzzle это задача подбора для одного контейнера.
@@ -596,12 +676,16 @@ type answer struct {
 
 // bestBuild перебирает контейнеры и для каждого подбирает артефакты. Сначала
 // быстро, а лучшие три потом внимательнее.
-func bestBuild(goal, armor string, up int, bags []bagOffer, parts []part, budget int64, steps int) (win answer) {
-	base := dress(bagStats{}, armor, up)
+func bestBuild(w *buildWish, bags []bagOffer, parts []part, budget int64, steps int) (win answer) {
+	base := dress(bagStats{}, w.Armor, w.Up)
 	var all []answer
 	for _, o := range bags {
 		if b, ok := stats.Bag[o.id]; ok && o.price <= budget {
-			all = append(all, answer{bag: o, z: newPuzzle(goal, base, dress(b, armor, up), parts, budget-o.price), score: math.Inf(-1)})
+			worn := dress(b, w.Armor, w.Up)
+			if kit, ok := stats.Kit[w.Kit]; ok {
+				worn.kit = kit
+			}
+			all = append(all, answer{bag: o, z: newPuzzle(w.Goal, base, worn, parts, budget-o.price), score: math.Inf(-1)})
 		}
 	}
 	rounds := []struct{ keep, starts, steps int }{{len(all), 2, steps / 10}, {3, 6, steps}}
@@ -669,7 +753,7 @@ func (s *answer) holes() (n int) {
 // levelBuild берёт в сборку только +15. Если на такую денег совсем мало, пробует от
 // +10, потом от +5, потом любые. Послабление должно того стоить: ради пары лишних
 // процентов пользы брать недоточенное никто не станет.
-func levelBuild(goal, armor string, up int, bags []bagOffer, parts []part, budget int64, steps int) (win answer) {
+func levelBuild(w *buildWish, bags []bagOffer, parts []part, budget int64, steps int) (win answer) {
 	last := -1
 	for _, floor := range []int{15, 10, 5, 0} {
 		var fit []part
@@ -682,13 +766,13 @@ func levelBuild(goal, armor string, up int, bags []bagOffer, parts []part, budge
 			continue
 		}
 		last = len(fit)
-		s := bestBuild(goal, armor, up, bags, fit, budget, steps)
+		s := bestBuild(w, bags, fit, budget, steps)
 		if s.set == nil || s.holes() == len(s.set) && win.set != nil {
 			continue
 		}
 		if win.set != nil && win.holes() < len(win.set) {
 			// Не лучше или лучше совсем чуть-чуть. Но дальше смотрим: вдруг +5 спасёт.
-			if w, g := win.gain(), s.gain(); w >= g || win.holes() <= s.holes() && w >= worthLess*g {
+			if had, now := win.gain(), s.gain(); had >= now || win.holes() <= s.holes() && had >= worthLess*now {
 				continue
 			}
 		}

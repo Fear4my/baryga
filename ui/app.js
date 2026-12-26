@@ -234,7 +234,7 @@ function paint() {
   $('#pauseB').textContent = S.config.paused ? 'Продолжить поиск' : 'Пауза';
   const busy = S.lastId ? `, последний: ${esc(nameOf(S.lastId))}` : '';
   const wait = S.left < 1.5 ? 'около минуты' : 'минут ' + num(Math.ceil(S.left));
-  $('#status').innerHTML = S.config.paused ? 'Поиск на паузе' : `Проверено ${num(S.scanned)} из ${num(S.total)} предметов${S.scanned < S.total ? S.left ? `, на остальные уйдёт ${wait}` : ', ищу дальше' : S.stale ? `, освежаю с прошлого раза, осталось ${num(S.stale)}${S.left ? ', это ' + wait : ''}` : S.never ? `, ещё ${num(S.never)} на аукционе не бывает` : ''}${busy}`;
+  $('#status').innerHTML = S.build && S.build.look ? 'Ищу артефакты для сборки, остальной аукцион ждёт' : S.config.paused ? 'Поиск на паузе' : `Проверено ${num(S.scanned)} из ${num(S.total)} предметов${S.scanned < S.total ? S.left ? `, на остальные уйдёт ${wait}` : ', ищу дальше' : S.stale ? `, освежаю с прошлого раза, осталось ${num(S.stale)}${S.left ? ', это ' + wait : ''}` : S.never ? `, ещё ${num(S.never)} на аукционе не бывает` : ''}${busy}`;
   banner(); farmBar();
   paintLimits();
   if (itemView) return;
@@ -594,6 +594,7 @@ function bindPick() {
   };
 }
 // ---------- сборки ----------
+const LOOKING = 'Ищу артефакты';
 const GOALS = { speed: 'Скорость', fat: 'Жир', combo: 'Комбо' };
 let gear = null, buildTab = 0;
 async function loadGear() {
@@ -610,7 +611,8 @@ function wishHTML() {
   const by = [...new Set(bags.map(b => b[1].n))].map(n => `<optgroup label="${n} ${plural(n, 'место', 'места', 'мест')}">${bags.filter(b => b[1].n === n).map(([id, b]) => `<option value="${id}"${on(id, w.bag)}>${esc(bare(id))}, защита ${dec(b.prot, 1)}%</option>`).join('')}</optgroup>`).join('');
   const armor = Object.keys(gear.armor || {}).filter(id => byId[id] && gear.armor[id].own.bullet_dmg_factor).sort((a, b) => gear.armor[b].own.bullet_dmg_factor - gear.armor[a].own.bullet_dmg_factor);
   return `<form id="buildf" class="wish">
-    <div class="seg" role="group" aria-label="На что собирать">${Object.entries(GOALS).map(([k, v]) => `<button type="button" data-goal="${k}" aria-pressed="${w.goal === k}">${v}</button>`).join('')}</div>
+    <div class="bar"><div class="seg" role="group" aria-label="На что собирать">${Object.entries(GOALS).map(([k, v]) => `<button type="button" data-goal="${k}" aria-pressed="${w.goal === k}">${v}</button>`).join('')}</div>
+      ${w.goal === 'fat' ? '' : `<div class="seg" role="group" aria-label="Брать ли изюм">${[['', 'Без изюма'], ['1', 'С изюмом']].map(([k, v]) => `<button type="button" data-raisin="${k}" aria-pressed="${w.raisin === !!k}">${v}</button>`).join('')}</div><span class="dim">Изюм выручает, когда денег мало: скорость даёт, но забирает живучесть</span>`}</div>
     <div class="fields">
       <label>Бюджет<input class="in" id="bsum" data-b="budget" inputmode="decimal" autocomplete="off" placeholder="${S.wallet.known ? 'весь карман, ' + rub(S.wallet.balance) : 'например, 5кк'}" value="${w.budget ? num(w.budget) : ''}"></label>
       <label>Контейнер<select class="in" data-b="bag"><option value="">Купить вместе со сборкой</option>${by}</select></label>
@@ -619,7 +621,21 @@ function wishHTML() {
       <label>Ближнее оружие<select class="in" data-b="melee"><option value="0">Не считать</option>${[[7, 'красная или Кувалда'], [6, ''], [5, ''], [4, ''], [3, '']].map(([n, t]) => `<option value="${n}"${on(n, w.melee)}>+${n}% скорости${t ? ', ' + t : ''}</option>`).join('')}</select></label>
     </div>
     <label class="tick"><input type="checkbox" data-b="self"${w.self ? ' checked' : ''}><span>Заточу артефакты до +15 сам${S.config.sharpCost ? `, одна заточка стоит ${rub(S.config.sharpCost)}` : ''}</span></label>
-    <button class="btn"${S.build && S.build.look ? ' disabled' : ''}>${S.build && S.build.look ? 'Подбираю…' : 'Подобрать сборку'}</button></form>`;
+    <button class="btn"${S.build && S.build.look ? ' disabled' : ''}>${S.build && S.build.look ? (S.build.of ? 'Ищу артефакты…' : 'Подбираю…') : 'Подобрать сборку'}</button></form>`;
+}
+// Лечение. Как на вики: нажал аптечку, и числа показаны с ней.
+function healHTML(b, w) {
+  const kits = Object.entries(gear.kit || {}).filter(([id]) => byId[id]).sort((x, y) => y[1].mend - x[1].mend);
+  const id = S.config.build.kit, k = (gear.kit || {})[id] || { mend: 0, regen: 0, now: 0, time: 0 };
+  const heal = .5 + .2 * (b.regen + k.regen) + (b.mend + k.mend) * (1 + b.eff / 100);
+  // Под огнём регенерация впятеро слабее, а первое кровотечение забирает 30% эффективности.
+  const hit = Math.max(.1 + .04 * (b.regen + k.regen) + (b.mend + k.mend) * (1 + (b.eff - 30) / 100), 0);
+  const all = heal * k.time + k.now;
+  const units = x => w.armor ? `<span class="dim">${num(Math.round(b.hp * x / 100))} здоровья</span>` : '';
+  return `<section><h2>Лечение</h2>
+    <div class="kits" role="group" aria-label="С какой аптечкой считать"><button data-kit="" aria-pressed="${!id}">Без аптечки</button>${kits.map(([i]) => `<button data-kit="${i}" aria-pressed="${i === id}"><img src="/icons/${i}.webp" alt="">${esc(nameOf(i).replace(/^Аптечка /, '').replace(/ аптечка$/, '').replace(/^./, c => c.toUpperCase()))}</button>`).join('')}</div>
+    <div class="ledger"><div>В секунду<b>${dec(heal, 1)}%</b>${units(heal)}</div><div>Когда по тебе попадают<b>${dec(hit, 1)}%</b>${units(hit)}</div></div>
+    <p>${id ? `${esc(nameOf(id))} действует ${k.time} секунд и ${all >= 100 ? 'успеет вылечить с нуля до полного' : `вернёт ${pct(all)} здоровья`}. ` : `Это само, без аптечки. Без артефактов было бы ${dec(b.bare, 1)}%. `}Под пулями регенерация слабеет в пять раз, а кровотечение забирает эффективность: считаю самое слабое, его вешает почти любое попадание.</p></section>`;
 }
 function setHTML(b, w) {
   const free = b.slots - b.items.length;
@@ -627,12 +643,15 @@ function setHTML(b, w) {
   const more = x => (x.extra || []).length ? `<div class="sub bonus">${x.extra.map(e => e.v ? `${esc(e.name)} ${e.near ? 'около ' : ''}${e.v > 0 ? '+' : '−'}${dec(Math.abs(e.v), 2)}${e.pct ? '%' : ''}` : `${esc(e.name)}, силу не знаю`).join(', ')}</div>` : '';
   const row = (id, i, q, sub, price, lot, end, x = {}) => `<tr data-build="${i}"><td><div class="who">${slot(id, q)}<div><button class="name" data-act="openbuild">${esc(nameOf(id))}</button><div class="sub">${sub}</div>${more(x)}</div></div></td>
     <td>${price ? rub(price) : '<span class="dim">твой</span>'}</td><td>${!price ? '' : lot ? untilWhen(end) : '<span class="dim">лота не вижу, цена по продажам</span>'}</td><td><button class="link" data-act="copybuild">Скопировать название</button></td></tr>`;
-  const bag = (gear.bag || {})[b.bag];
+  const bag = (gear.bag || {})[b.bag], fat = w.goal === 'fat';
+  // Из чего сложилась скорость: без этого кажется, что её всю дали артефакты.
+  const walk = [['броня', b.walkBody], ['контейнер', b.walkBag], ['ближнее оружие', w.melee], ['артефакты', b.walkArt]].filter(x => Math.abs(x[1]) >= .05);
+  const from = walk.length ? ` Скорость ${dec(b.walk, 1)}% это 100%, как у всех, и ещё ${walk.map(x => `${x[0]} ${wide(x[1])}%`).join(', ')}.` : '';
   const sick = b.sick.map(s => { const k = Math.min(1, s.have / Math.max(s.room, .1)); return `<div class="dose"><span>${esc(s.name)}</span><i><u style="width:${(k * 100).toFixed(1)}%"${k > .9 ? ' class="near"' : ''}></u></i><span>${s.have > .05 ? `${dec(s.have, 1)} из ${dec(s.room, 1)}` : 'погашено'}</span></div>`; }).join('');
   return `<div class="ledger">
-      ${big('Скорость', dec(b.walk, 1) + '%')}${big('Скорость бега', dec(b.run, 1) + '%')}${big('Живучесть', dec(b.vit, 1) + '%')}${big(w.armor ? 'Пулестойкость' : 'Пулестойкость без брони', num(Math.round(b.bullet)))}
-      ${w.armor ? big('Приведённое здоровье', num(b.hp)) : ''}</div>
-    <p>${b.gain >= .5 ? `Пуль выдержишь на ${pct(b.gain)} больше, чем без артефактов${w.armor ? '' : ' (считал для брони на 200 пулестойкости, свою выбери выше)'}. ` : ''}Стоит <strong>${rub(b.cost)}</strong>${b.budget > b.cost ? `, останется ${rub(b.budget - b.cost)}` : ''}.${b.rough ? ' Числа со знаком «около» у неизученных артефактов: их проценты узнаешь, только когда купишь.' : ''}</p>
+      ${fat ? '' : big('Скорость', dec(b.walk, 1) + '%') + big('Скорость бега', dec(b.run, 1) + '%')}${big('Живучесть', dec(b.vit, 1) + '%')}${big(w.armor ? 'Пулестойкость' : 'Пулестойкость без брони', num(Math.round(b.bullet)))}
+      ${w.armor ? big('Приведённое здоровье', num(b.hp)) : ''}${big('Регенерация', wide(b.regen) + '%')}${big('Эффективность лечения', wide(b.eff) + '%')}${b.mend > .005 ? big('Периодическое лечение', dec(b.mend, 1) + '%') : ''}</div>
+    <p>${b.gain >= .5 ? `Пуль выдержишь на ${pct(b.gain)} больше, чем без артефактов${w.armor ? '' : ' (считал для брони на 200 пулестойкости, свою выбери выше)'}. ` : ''}${fat || walk.length > 1 ? from.trim() + ' ' : ''}Стоит <strong>${rub(b.cost)}</strong>${b.budget > b.cost ? `, останется ${rub(b.budget - b.cost)}` : ''}.${b.rough ? ' Числа со знаком «около» у неизученных артефактов: их проценты узнаешь, только когда купишь.' : ''}</p>
     <div class="wide-t"><table class="builds"><thead><tr><th>Что купить</th><th>Цена</th><th>Лот стоит</th><th></th></tr></thead><tbody>
       ${row(b.bag, -1, -1, bag ? `${b.slots} ${plural(b.slots, 'место', 'места', 'мест')}, защита ${dec(bag.prot, 1)}%, эффективность ${dec(bag.eff, 1)}%` : '', b.bagPrice, b.bagLot, b.bagEnd)}
       ${b.items.map((x, i) => row(x.id, i, x.q, `${variant(x.q, x.p)}, ${x.pct ? dec(x.pct, 1) + '%' : 'не изучен, около ' + Math.round(92.5 + 15 * x.q) + '%'}${x.low ? `, <b>понизь до ${dec(x.low, 1)}%</b>` : ''}${x.to ? `, <b>заточи до +${x.to}</b>` : ''}`, x.price, x.lot, x.end, x)).join('')}
@@ -640,18 +659,25 @@ function setHTML(b, w) {
     ${b.least < 15 ? `<p class="dim after">Из одних +15 на эти деньги вышло бы заметно слабее, поэтому взял и ниже. Добавишь денег, соберу из +15.</p>` : ''}
     ${b.items.some(x => x.low) ? '<p class="dim after">Где написано «понизь», купи артефакт и понизь ему проценты в игре. Иначе заражение выйдет за порог. Ниже границы своего цвета я не опускаю.</p>' : ''}
     ${free ? `<p class="dim">${free === 1 ? 'Одно место осталось пустым' : `Пустых мест осталось ${free}`}: на эти деньги туда нечего положить без вреда.</p>` : ''}
+    ${healHTML(b, w)}
     <section><h2>Заражения</h2>${sick ? `<p class="dim">Полоска до конца это порог, выше него пошёл бы урон.${b.rough ? ' Неизученные артефакты считаю по худшему.' : ''}</p><div class="doses">${sick}</div>` : '<p>Их тут нет совсем.</p>'}</section>
     ${b.extra && b.extra.length ? `<section><h2>Остальные свойства</h2><p>${b.extra.map(e => `${esc(e.name)} ${wide(e.v)}${e.pct ? '%' : ''}`).join(', ')}.</p></section>` : ''}`;
+}
+function huntHTML(v) {
+  return `<section class="hunt"><h2>${esc(v.stage)}</h2>
+    ${v.of ? `<div class="dose"><i role="progressbar" aria-label="${esc(v.stage)}" aria-valuemin="0" aria-valuemax="${v.of}" aria-valuenow="${v.done}"><u style="width:${(v.done / v.of * 100).toFixed(1)}%"></u></i><span>${v.done} из ${v.of}</span></div>` : ''}
+    ${v.of && v.stage === LOOKING ? '<p class="dim">Читаю все лоты артефактов, обычно это меньше минуты. Остальной аукцион пока ждёт, потом продолжу его сам.</p>' : ''}</section>`;
 }
 function buildsHTML() {
   if (!gear) { loadGear(); return '<h1>Сборки</h1><p>Загружаю…</p>'; }
   const v = S.build, sets = v ? v.sets || [] : [], i = Math.min(buildTab, sets.length - 1);
-  return `<h1>Сборки</h1><p class="lead">Подберу артефакты в контейнер на твои деньги и покажу, какие лоты купить. Вредить сборка не будет: заражения держу ниже порога.</p>
+  return `<h1>Сборки</h1><p class="lead">Подберу артефакты в контейнер на твои деньги и покажу, какие лоты купить. Беру только те, что люди носят, и держу заражения ниже порога, чтобы сборка не вредила.</p>
     ${wishHTML()}
-    ${v && v.look ? `<p role="status">${esc(v.stage)}…</p>` : ''}${v && v.err ? `<p class="err">${esc(v.err)}.</p>` : ''}
-    ${sets.length && !v.look ? `<section><h2>${{ speed: 'Сборка на скорость', fat: 'Сборка на жир', combo: 'Комбо: скорость и жир' }[v.wish.goal]}</h2>
+    ${v && v.look ? huntHTML(v) : ''}${v && v.err ? `<p class="err">${esc(v.err)}.</p>` : ''}
+    ${sets.length && !v.look ? `<section><h2>${{ speed: 'Сборка на скорость', fat: 'Сборка на жир', combo: 'Комбо: живучесть, лечение и немного скорости' }[v.wish.goal]}</h2>
       ${sets.length > 1 ? `<div class="bar"><div class="seg" role="group" aria-label="Насколько дорогая">${sets.map((s, n) => `<button data-btab="${n}" aria-pressed="${n === i}">${brief(s.cost)}</button>`).join('')}</div></div>` : ''}
       ${setHTML(sets[i], v.wish)}
+      ${v.seen ? `<p class="dim after">Выбирал из ${num(v.seen)} ${plural(v.seen, 'лота', 'лотов', 'лотов')}. То, что попало в сборку, перепроверил только что.</p>` : ''}
       <p class="dim after">Дополнительные свойства с +5, +10 и +15 посчитаны, они подписаны у каждого артефакта. Где стоит «около», силу взял примерно: ни аукцион, ни база игры её не пишут. Новые лоты вижу на 10 минут позже, чем игра, поэтому перед покупкой глянь в поиске, нет ли дешевле.${v.blind ? ` Ещё не осмотрел ${v.blind} ${plural(v.blind, 'артефакт', 'артефакта', 'артефактов')}, позже может найтись сборка лучше.` : ''}</p></section>` : ''}`;
 }
 const wish = set => cfg({ build: { ...S.config.build, ...set } });
@@ -1112,6 +1138,8 @@ document.addEventListener('click', e => {
   if (t.dataset.word) { chosen = true; kept = picked(); return copyName(t.dataset.word); }
   if (t.dataset.fsort) { farmSort = t.dataset.fsort; return paintPage(); }
   if (t.dataset.goal) return wish({ goal: t.dataset.goal }).then(() => S.build && !S.build.look ? askBuild() : paintPage());
+  if (t.dataset.raisin != null) return wish({ raisin: !!t.dataset.raisin }).then(() => S.build && !S.build.look ? askBuild() : paintPage());
+  if (t.dataset.kit != null) return wish({ kit: t.dataset.kit }).then(paintPage);
   if (t.dataset.btab) { buildTab = +t.dataset.btab; return paintPage(); }
   if (t.dataset.vk) { itemView.k = t.dataset.vk; return drawItem(); }
   if (t.dataset.axis) return slide(t.dataset.axis, +t.dataset.i);

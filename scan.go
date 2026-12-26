@@ -418,12 +418,19 @@ func (a *App) next(who job) (best *itemState, dig bool) {
 	rush := false                         // после запуска ещё не всё осмотрели
 	bestR, holeR, unseenR := .3, 0.0, 0.0 // пока есть свободные запросы, проверяем и чуть раньше срока
 	ownR := .99                           // а избранное и купленное точно в срок
+	hunt := a.hunts()
+	if hunt {
+		bestR = ownR
+	}
 	for _, id := range a.order {
 		s := a.st[id]
+		if hunt && !favs[id] {
+			continue // человек ждёт сборку, остальной аукцион подождёт
+		}
 		if s.busy || now.Before(s.hold) || (!favs[id] && !tabs[id] && a.skip(id)) || (part && uneven(id)) {
 			continue
 		}
-		if a.wantsDeep(id) && now.Sub(s.deepAt) > deepTTL && (s.fails == 0 || now.Sub(s.scanned) > 10*time.Minute) {
+		if !hunt && a.wantsDeep(id) && now.Sub(s.deepAt) > deepTTL && (s.fails == 0 || now.Sub(s.scanned) > 10*time.Minute) {
 			// Сначала то, чего ещё нет совсем, и сначала короткие вкладки.
 			r := 1.0
 			if s.deepAt.IsZero() {
@@ -483,6 +490,9 @@ func (a *App) next(who job) (best *itemState, dig bool) {
 		if (isNew || again) && r > unseenR {
 			unseen, unseenR = s, r
 		}
+	}
+	if hunt {
+		rush = a.rush // смотрели не на всё, судить рано
 	}
 	a.rush = rush
 	guard := who&^helper == watcher

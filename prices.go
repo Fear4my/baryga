@@ -551,7 +551,7 @@ func (a *App) historian(ctx context.Context, gen int) {
 			a.mu.Unlock()
 			return
 		}
-		idle := a.cfg.Paused || a.fatal != nil || a.rush || a.partial() || time.Now().Before(a.pastStop)
+		idle := a.cfg.Paused || a.fatal != nil || a.rush || a.hunts() || a.partial() || time.Now().Before(a.pastStop)
 		m, r := a.market, a.prices
 		var want []pastWant
 		if !idle {

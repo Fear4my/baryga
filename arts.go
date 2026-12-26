@@ -58,6 +58,7 @@ var liquid = map[string]bool{
 	"y5jk": true, // Жильник
 	"gy06": true, // Ершик
 	"5rpq": true, // Янтарник
+	"5rwq": true, // Осколок
 	"5rg1": true, // Проклятая роза
 	"5rzo": true, // Корка
 	"gyv6": true, // Роза

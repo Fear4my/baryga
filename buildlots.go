@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -15,10 +14,11 @@ import (
 // Вкладка «Сборки», вторая половина: какие артефакты сейчас продают и почём.
 //
 // Аукцион отдаёт лоты от дешёвых к дорогим по 200 штук, и хорошие артефакты лежат
-// дальше первой страницы. Читать всё у всех ста артефактов долго, поэтому сначала
-// подбираем по тому, что помним, а где лотов не видно, берём цену по продажам.
-// Потом у выбранных читаем все лоты до конца и подбираем заново, и так пока вся
-// сборка не окажется из настоящих лотов.
+// дальше первой страницы. Поэтому по кнопке читаем у артефактов все лоты до
+// конца, а обход остального аукциона в это время стоит. Выходит запросов сто,
+// это около полуминуты. Потом подбираем, перепроверяем выбранное и подбираем заново,
+// и так пока вся сборка не окажется из
+// лотов, которые видели только что.
 
 // buildWish это что человек попросил, хранится в настройках.
 type buildWish struct {
@@ -26,9 +26,31 @@ type buildWish struct {
 	Budget int64  `json:"budget"` // 0 значит «всё, что в кармане»
 	Bag    string `json:"bag"`    // свой контейнер; пусто значит «подобрать и купить»
 	Armor  string `json:"armor"`
-	Up     int    `json:"up"`    // заточка брони
-	Melee  int    `json:"melee"` // сколько скорости даёт ближнее оружие
-	Self   bool   `json:"self"`  // точить артефакты сам
+	Up     int    `json:"up"`     // заточка брони
+	Melee  int    `json:"melee"`  // сколько скорости даёт ближнее оружие
+	Self   bool   `json:"self"`   // точить артефакты сам
+	Raisin bool   `json:"raisin"` // можно ли брать изюм в сборку со скоростью
+	Kit    string `json:"kit"`    // с какой аптечкой ходит; пусто значит «показывай без неё»
+}
+
+const (
+	raisinID = "jky6" // Изюм: ходьбы от него больше всех, но он съедает живучесть
+	gumID    = "qodk" // Бубльгум: пулестойкость есть, а ходишь с ним как турель
+)
+
+// fast говорит, что артефакт ставят ради скорости: бега в нём больше, чем живучести.
+func fast(id string) bool {
+	return stats.Art[id]["sprint_speed_modifier"] > stats.Art[id]["health_bonus"]
+}
+
+// takes говорит, годится ли артефакт в сборку. По одним числам хороши и такие, что
+// никто не носит, поэтому берём только те, что люди ставят на самом деле. Изюм
+// ставят редко, его берём по просьбе.
+func (w *buildWish) takes(id string) bool {
+	if id == raisinID {
+		return w.Raisin && w.Goal != goalFat
+	}
+	return liquid[id] && id != gumID && (w.Goal != goalFat || !fast(id)) // в жир скорость не кладут
 }
 
 func (w *buildWish) clamp() {
@@ -40,6 +62,9 @@ func (w *buildWish) clamp() {
 	}
 	if _, ok := stats.Armor[w.Armor]; !ok {
 		w.Armor = ""
+	}
+	if _, ok := stats.Kit[w.Kit]; !ok {
+		w.Kit = ""
 	}
 	if w.Up != 5 && w.Up != 10 && w.Up != 15 {
 		w.Up = 0
@@ -84,10 +109,18 @@ type buildSet struct {
 	Budget   int64       `json:"budget"`
 	Walk     float64     `json:"walk"` // как в игре: 100 это обычная скорость
 	Run      float64     `json:"run"`
+	WalkBody float64     `json:"walkBody"` // сколько в этой скорости от брони
+	WalkBag  float64     `json:"walkBag"`  // сколько от контейнера
+	WalkArt  float64     `json:"walkArt"`  // и сколько от артефактов
 	Vit      float64     `json:"vit"`
 	Bullet   float64     `json:"bullet"`
 	HP       float64     `json:"hp"`   // приведённое здоровье
 	Gain     float64     `json:"gain"` // на сколько процентов живучее, чем без артефактов
+	Regen    float64     `json:"regen"`
+	Eff      float64     `json:"eff"`  // эффективность лечения
+	Mend     float64     `json:"mend"` // периодическое лечение
+	Heal     float64     `json:"heal"` // сколько процентов здоровья в секунду возвращается само
+	Bare     float64     `json:"bare"` // и сколько возвращалось бы без артефактов, в одной броне
 	Sick     []sickView  `json:"sick"`
 	Extra    []extraView `json:"extra"`
 	Rough    bool        `json:"rough"` // есть неизученные, их числа примерные
@@ -103,6 +136,9 @@ type buildView struct {
 	Sum   int64      `json:"sum"` // сколько денег было на сборку
 	Sets  []buildSet `json:"sets"`
 	Blind int        `json:"blind"` // столько артефактов ещё не осмотрено
+	Done  int        `json:"done"`  // сколько вещей уже прочитали
+	Of    int        `json:"of"`    // и сколько всего, 0 если считать нечего
+	Seen  int        `json:"seen"`  // среди скольких лотов выбирали
 	stop  context.CancelFunc
 }
 
@@ -114,6 +150,9 @@ type rack struct {
 
 const (
 	shelfLife  = 5 * time.Minute
+	glanceLife = 2 * time.Minute  // обход прочитал все лоты совсем недавно, второй раз незачем
+	surely     = time.Minute      // за столько до нажатия лот вряд ли успели купить
+	huntMost   = 2 * time.Minute  // дольше все артефакты не читаем, подбираем из того, что есть
 	buildTurns = 7                // столько раз подбираем заново по свежим лотам
 	lotRest    = 10 * time.Minute // лот скоро закончится, купить могут не успеть
 )
@@ -152,13 +191,16 @@ func (a *App) makeBuild() error {
 		if a.build != v {
 			return // уже попросили другую
 		}
-		if v.Look, v.Stage, v.Sets, v.Blind = false, "", sets, blind; err != nil {
+		if v.Look, v.Stage, v.Sets, v.Blind, v.Done, v.Of = false, "", sets, blind, 0, 0; err != nil {
 			v.Err = err.Error()
 		}
 		a.bump()
 	}()
 	return nil
 }
+
+// hunts говорит, что человек ждёт сборку: обход в это время стоит.
+func (a *App) hunts() bool { return a.build != nil && a.build.Look }
 
 // buildNow отдаёт копию: пока её пишут на страницу, подбор идёт дальше.
 func (a *App) buildNow() *buildView {
@@ -169,24 +211,27 @@ func (a *App) buildNow() *buildView {
 	return &v
 }
 
-func (a *App) stage(v *buildView, format string, args ...any) {
+func (a *App) stage(v *buildView, done, of int, text string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.build == v {
-		v.Stage = fmt.Sprintf(format, args...)
+		v.Stage, v.Done, v.Of = text, done, of
 		a.bump()
 	}
 }
 
 func (a *App) searchBuild(ctx context.Context, v *buildView) ([]buildSet, int, error) {
-	w := v.Wish
-	a.seeNew(ctx, v)
+	w, begun := v.Wish, time.UnixMilli(v.At).Add(-surely)
+	if err := a.hunt(ctx, v); err != nil {
+		return nil, 0, err
+	}
 	var sets []answer
-	sharp := false
+	sharp, seen := false, 0
 	for turn := 0; ; turn++ {
-		a.stage(v, "Подбираю артефакты")
+		a.stage(v, 0, 0, "Подбираю лучшее")
 		last := turn == buildTurns
-		parts, bags, blind := a.buildStock(w, time.Now(), last)
+		parts, bags, blind, n := a.buildStock(w, time.Now(), last)
+		seen = n
 		if len(bags) == 0 {
 			return nil, blind, errors.New("Контейнеров на аукционе пока не вижу. Выбери в списке свой")
 		}
@@ -196,7 +241,7 @@ func (a *App) searchBuild(ctx context.Context, v *buildView) ([]buildSet, int, e
 			steps = 1000000
 		}
 		for _, k := range buildShares {
-			if s := levelBuild(w.Goal, w.Armor, w.Up, bags, parts, int64(float64(v.Sum)*k), steps); s.set != nil {
+			if s := levelBuild(&w, bags, parts, int64(float64(v.Sum)*k), steps); s.set != nil {
 				sets = append(sets, s)
 			}
 		}
@@ -205,14 +250,19 @@ func (a *App) searchBuild(ctx context.Context, v *buildView) ([]buildSet, int, e
 		}
 		var ask []string
 		a.mu.Lock()
+		check := func(id string) { // то, что видели давно, могли уже купить
+			if a.shelves[id].at.Before(begun) && !slices.Contains(ask, id) {
+				ask = append(ask, id)
+			}
+		}
 		for _, s := range sets {
 			for _, j := range s.set {
-				if j >= 0 && !a.shelved(s.z.parts[j].id) && !slices.Contains(ask, s.z.parts[j].id) {
-					ask = append(ask, s.z.parts[j].id)
+				if j >= 0 {
+					check(s.z.parts[j].id)
 				}
 			}
-			if s.bag.price > 0 && !a.shelved(s.bag.id) && !slices.Contains(ask, s.bag.id) {
-				ask = append(ask, s.bag.id)
+			if s.bag.price > 0 {
+				check(s.bag.id)
 			}
 		}
 		a.mu.Unlock()
@@ -233,9 +283,12 @@ func (a *App) searchBuild(ctx context.Context, v *buildView) ([]buildSet, int, e
 				}
 				return nil, blind, errors.New("На эти деньги ничего не собрать. Добавь бюджет или выбери контейнер, который у тебя уже есть")
 			}
+			a.mu.Lock()
+			v.Seen = seen
+			a.mu.Unlock()
 			return out, blind, nil
 		}
-		if err := a.readShelves(ctx, v, ask); err != nil {
+		if err := a.readShelves(ctx, v, ask, "Проверяю, не купили ли выбранное", true); err != nil {
 			return nil, blind, err
 		}
 	}
@@ -258,37 +311,48 @@ func (a *App) shelved(id string) bool {
 	return ok && time.Since(s.at) < shelfLife
 }
 
-// seeNew читает то, до чего обход ещё не дошёл. Обычно таких нет, а вот сразу после
-// первой установки это все артефакты и контейнеры, и займёт это около минуты.
-func (a *App) seeNew(ctx context.Context, v *buildView) {
+// hunt читает все лоты артефактов, которые годятся в сборку, а если контейнер ещё не куплен, то и
+// контейнеров. То, что полностью прочитали пару минут назад, второй раз не просим.
+func (a *App) hunt(ctx context.Context, v *buildView) error {
 	var ask []string
 	a.mu.Lock()
-	ids := slices.Sorted(maps.Keys(stats.Art))
+	ids := slices.DeleteFunc(slices.Sorted(maps.Keys(stats.Art)), func(id string) bool { return !v.Wish.takes(id) })
 	if v.Wish.Bag == "" {
 		ids = append(ids, slices.Sorted(maps.Keys(stats.Bag))...)
 	}
 	for _, id := range ids {
 		a.track(id)
-		if s := a.st[id]; s != nil && !s.never && s.scanned.IsZero() && a.shelves[id].at.IsZero() {
-			ask = append(ask, id)
+		s := a.st[id]
+		if s == nil || s.never || a.shelved(id) {
+			continue
 		}
+		if time.Since(s.scanned) < glanceLife && len(s.lots) >= s.total {
+			a.shelves[id] = rack{s.lots, s.scanned}
+			continue
+		}
+		ask = append(ask, id)
 	}
 	a.mu.Unlock()
-	if len(ask) > 0 {
-		a.readShelves(ctx, v, ask) // не вышло, значит, обойдёмся тем, что видели
+	if len(ask) == 0 {
+		return nil
 	}
+	short, stop := context.WithTimeout(hunting(ctx), huntMost)
+	defer stop()
+	return a.readShelves(short, v, ask, "Ищу артефакты", false)
 }
 
-// readShelves читает все лоты этих вещей. Одна ошибка не беда: вещь просто
-// останется с прежними ценами, а вот если не ответили ни на одну, говорим.
-func (a *App) readShelves(ctx context.Context, v *buildView, ids []string) error {
+// readShelves читает все лоты этих вещей. Одна ошибка не беда: вещь останется с
+// прежними ценами. Попросим её ещё раз, если она попадёт в сборку, а при sure это и
+// был последний раз. А вот если не ответили ни на одну, говорим.
+func (a *App) readShelves(ctx context.Context, v *buildView, ids []string, text string, sure bool) error {
 	a.mu.Lock()
 	m, gen := a.market, a.gen
 	a.mu.Unlock()
+	a.stage(v, 0, len(ids), text)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	next, done, good, bad := make(chan string), 0, 0, error(nil)
-	for range min(len(ids), 8) {
+	for range min(len(ids), squads*len(squad)) { // обход стоит, его место свободно
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -301,11 +365,11 @@ func (a *App) readShelves(ctx context.Context, v *buildView, ids []string) error
 				if a.gen == gen {
 					if err == nil {
 						lots, _ = splitMine(a.listed(id), lots) // свои лоты не предлагаем
-					} else if s := a.st[id]; s != nil {
+						a.shelves[id] = rack{lots, time.Now()}
+					} else if s := a.st[id]; sure && s != nil {
 						logf("сборка, лоты %s: %v", id, err)
-						lots = s.lots
+						a.shelves[id] = rack{s.lots, time.Now()}
 					}
-					a.shelves[id] = rack{lots, time.Now()}
 				}
 				a.mu.Unlock()
 				mu.Lock()
@@ -314,9 +378,8 @@ func (a *App) readShelves(ctx context.Context, v *buildView, ids []string) error
 				} else {
 					bad = err
 				}
-				n := done
+				a.stage(v, done, len(ids), text)
 				mu.Unlock()
-				a.stage(v, "Проверяю настоящие лоты: %d из %d", n, len(ids))
 			}
 		}()
 	}
@@ -325,6 +388,9 @@ func (a *App) readShelves(ctx context.Context, v *buildView, ids []string) error
 	}
 	close(next)
 	wg.Wait()
+	if !sure && bad != nil {
+		logf("сборка: из %d вещей аукцион ответил про %d, последняя ошибка: %v", len(ids), good, bad)
+	}
 	if good == 0 && bad != nil {
 		return errors.New("Аукцион не отвечает, попробуй чуть позже")
 	}
@@ -333,7 +399,7 @@ func (a *App) readShelves(ctx context.Context, v *buildView, ids []string) error
 
 // buildStock собирает всё, из чего можно выбирать. sure просит только то, что уже
 // проверено до конца.
-func (a *App) buildStock(w buildWish, now time.Time, sure bool) (parts []part, bags []bagOffer, blind int) {
+func (a *App) buildStock(w buildWish, now time.Time, sure bool) (parts []part, bags []bagOffer, blind, seenLots int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	fits := func(l *Lot) bool {
@@ -366,8 +432,12 @@ func (a *App) buildStock(w buildWish, now time.Time, sure bool) (parts []part, b
 		parts = append(parts, p)
 	}
 	for _, id := range slices.Sorted(maps.Keys(stats.Art)) {
+		if !w.takes(id) {
+			continue
+		}
 		s, full := a.st[id], a.shelved(id)
 		lots, ok := a.lotsNow(id)
+		seenLots += len(lots)
 		if !ok && itemByID[id] != nil && (s == nil || !s.never) {
 			blind++
 		}
@@ -376,7 +446,7 @@ func (a *App) buildStock(w buildWish, now time.Time, sure bool) (parts []part, b
 		}
 		seen, top := map[kind]bool{}, int64(0)
 		for _, l := range lots {
-			if top = max(top, l.Buyout); l.V.Q < 1 || !fits(&l) { // серые не нужны никому
+			if top = max(top, l.Buyout); int(l.V.Q) < max(1, artFrom[id]) || !fits(&l) { // серые не нужны никому
 				continue
 			}
 			seen[kind{l.V.Q, l.V.P}] = true
@@ -386,7 +456,7 @@ func (a *App) buildStock(w buildWish, now time.Time, sure bool) (parts []part, b
 			continue
 		}
 		for k, u := range soldFor(s.long(), now) {
-			if !seen[k] && k.Q >= 1 {
+			if !seen[k] && int(k.Q) >= max(1, artFrom[id]) {
 				// Раз такого лота нет среди дешёвых, он стоит не меньше последнего из них.
 				add(part{id: id, q: int(k.Q), p: int(k.P), price: max(u, top)})
 			}
@@ -433,8 +503,12 @@ func (s *answer) show(w buildWish) buildSet {
 	}
 	o.Walk = 100 + tot[dWalk] + float64(w.Melee)
 	o.Run = o.Walk + tot[dRun]
+	o.WalkBag, o.WalkArt = stats.Bag[s.bag.id].Own[statKeys[dWalk]], c.sum[dWalk]
+	o.WalkBody = z.b.s[dWalk] - o.WalkBag
 	o.Vit, o.Bullet, o.HP = 100+tot[dVit], tot[dBullet], hp(tot[dBullet], tot[dVit])
 	o.Gain = o.HP/hp(z.base.s[dBullet], z.base.s[dVit])*100 - 100
+	o.Regen, o.Eff, o.Mend = tot[dRegen], tot[dEff], tot[dMend]
+	o.Heal, o.Bare = healing(o.Regen, o.Eff, o.Mend), healing(z.base.s[dRegen], z.base.s[dEff], z.base.s[dMend])
 	if w.Armor == "" {
 		o.Bullet -= plainBody // показываем только то, что дают артефакты и контейнер
 	}

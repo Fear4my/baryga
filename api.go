@@ -97,10 +97,18 @@ type dearKey struct{}
 // очереди такой запрос мог бы ждать минуту, а тут важно, продался ли лот.
 func dear(ctx context.Context) context.Context { return context.WithValue(ctx, dearKey{}, true) }
 
+type huntKey struct{}
+
+// hunting это поиск артефактов для сборки. Он обгоняет обход, но не кнопки и не
+// свои лоты.
+func hunting(ctx context.Context) context.Context { return context.WithValue(ctx, huntKey{}, true) }
+
 // wait ждёт, пока можно сделать ещё один запрос.
 func (l *limiter) wait(ctx context.Context) error {
 	budget, gap := l.budget-l.spare, l.gap
 	switch {
+	case ctx.Value(huntKey{}) != nil:
+		budget, gap = l.budget-l.spare*3/4, 0
 	case ctx.Value(urgentKey{}) != nil:
 		budget, gap = l.budget, 0
 	case ctx.Value(dearKey{}) != nil:
